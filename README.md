@@ -42,6 +42,8 @@ cmake --build --preset windows-msvc-ninja-release
 
 ### Installation
 
+REAPER 7.06 or newer is recommended. ReaLlm loads in 5.75 and newer, but versions before 7.06 cannot report a track's PDC mode, and versions before 6.72 cannot ignore PDC.
+
 Install from [ReaPack](https://reapack.com) or download [latest release](https://github.com/ak5k/reallm/releases/latest) for your computer architecture (e.g. `x64.dll` for 64-bit Windows PC or `arm64.dylib` for M1 Mac) and place it in your REAPER `UserPlugins` directory.
 
 ![image](https://i.imgur.com/iKHyQXb.gif)
