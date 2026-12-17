@@ -1,3 +1,13 @@
+## [0.8.1](https://github.com/ak5k/reallm/compare/v0.8.0...v0.8.1) (2026-12-17)
+
+### Bug Fixes
+
+* **reallm:** handle undo and cleared parameter changes ([8b31b1c](https://github.com/ak5k/reallm/commit/8b31b1ca428c0fd9b7cf9d13d1cae93be11cba8d))
+* **reallm:** keep deeply nested routing fast ([1d5afc5](https://github.com/ak5k/reallm/commit/1d5afc5b6757be0429fece23dcfdec9c010db9e5))
+* **reallm:** respect plugins and fx chains that the user bypassed ([cbd8d88](https://github.com/ak5k/reallm/commit/cbd8d8865b92ae43206eb587908e28621d209046))
+* **reallm:** restore pdc modes, parameters, and automation reliably ([0490678](https://github.com/ak5k/reallm/commit/0490678d850a687f2eb00ae9b50e0648396c1eb3))
+* **reallm:** run each cycle at once and restore everything it changed ([e9339e9](https://github.com/ak5k/reallm/commit/e9339e9c9fc082838f8bd9ab0d7cc9e7da164022))
+
 # [0.8.0](https://github.com/ak5k/reallm/compare/v0.7.0...v0.8.0) (2026-05-04)
 
 
