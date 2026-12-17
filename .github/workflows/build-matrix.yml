@@ -240,7 +240,11 @@ jobs:
               | sudo tee /etc/apt/sources.list.d/ubuntu-ports.sources > /dev/null
             sudo dpkg --add-architecture "$target_arch"
             sudo apt-get update
-            sudo apt-get install -y "$compiler" "libstdc++6:${target_arch}"
+            # Both architectures need the same runtime version, but the runner has a newer one than
+            # Ubuntu offers, so prefer Ubuntu's.
+            printf '%s\n' 'Package: *' 'Pin: release o=Ubuntu' 'Pin-Priority: 1001' \
+              | sudo tee /etc/apt/preferences.d/prefer-ubuntu > /dev/null
+            sudo apt-get install -y --allow-downgrades "$compiler" "libstdc++6:${target_arch}"
           }
 
           case "$ARCH" in
