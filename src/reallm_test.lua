@@ -170,6 +170,20 @@ function tests.default_limit_is_one_block()
   waitStates(track, "10")
 end
 
+function tests.automation_write_modes_count_as_monitored()
+  local READ, TOUCH, WRITE, LATCH = 1, 2, 3, 4
+  local track = addTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  for _, mode in ipairs { TOUCH, WRITE, LATCH } do
+    reaper.SetTrackAutomationMode(track, mode)
+    waitStates(track, "10")
+    reaper.SetTrackAutomationMode(track, READ)
+    waitStates(track, "11")
+  end
+end
+
 function tests.leaves_unmonitored_tracks_alone()
   local track = addTrack()
   addReaFirs(track, 2)
@@ -307,15 +321,15 @@ function tests.disables_a_container_as_one_fx()
   equal(fxStates(track), "11", "states after toggle off")
 end
 
-function tests.handles_offline_fx()
+function tests.offline_fx_adds_no_latency()
   local track = addMonitoredTrack()
-  addReaFirs(track, 2)
+  addReaFirs(track, 3)
   reaper.TrackFX_SetOffline(track, 0, true)
   limitToOneReaFir()
   turnOn()
-  settle()
+  waitStates(track, "110")
   turnOff()
-  equal(fxStates(track), "11", "states after toggle off")
+  equal(fxStates(track), "111", "states after toggle off")
   equal(reaper.TrackFX_GetOffline(track, 0), true, "offline")
 end
 
@@ -581,6 +595,53 @@ function tests.keep_pdc_rounds_chain_latency_up_to_blocks()
   turnOn()
   waitStates(bus, "0")
   equal(fxStates(track), "11", "both share one block")
+end
+
+function tests.users_ignore_pdc_mode_is_kept()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", "2")
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  unmonitor(track)
+  waitStates(track, "11")
+  equal(chainPdcMode(track), "2", "mode after monitoring ends")
+  turnOff()
+  equal(chainPdcMode(track), "2", "mode after toggle off")
+end
+
+function tests.duplicated_track_gets_its_chain_pdc_mode_back()
+  local DUPLICATE_TRACKS = 40062
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  reaper.SetOnlyTrackSelected(track)
+  reaper.Main_OnCommand(DUPLICATE_TRACKS, 0)
+  settle()
+  local copy = reaper.GetTrack(0, 1)
+  equal(fxStates(copy), "10", "states of the copy")
+  turnOff()
+  equal(chainPdcMode(track) .. chainPdcMode(copy), "11", "modes after toggle off")
+  equal(fxStates(track) .. fxStates(copy), "1111", "states after toggle off")
+end
+
+-- ReaLlm 0.8.0 left tracks in this mode and saved only its fx state.
+function tests.chain_pdc_mode_left_by_an_old_version_is_reset()
+  local track = addTrack()
+  addReaFirs(track, 1)
+  reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", "2")
+  reaper.SetProjExtState(0, "ak5k", "reallm", "")
+  reaper.SetProjExtState(0, "ak5k", "reallm_sz", "0")
+  turnOn()
+  settle()
+  monitor(track)
+  settle()
+  unmonitor(track)
+  waitFor("default mode", function() return chainPdcMode(track) == "1" end)
 end
 
 -- Safe plugins ---------------------------------------------------------------
@@ -890,8 +951,12 @@ local function userEdit(description, edit)
 end
 
 -- One armed track where ReaLlm disabled the second fx, with "arm" as the user's last edit.
-local function armWithUndo()
-  userEdit("add track", function() addReaFirs(addTrack(), 2) end)
+local function armWithUndo(addSecondFx)
+  userEdit("add track", function()
+    local track = addTrack()
+    addReaFirs(track, 1)
+    if addSecondFx then addSecondFx(track) else addReaFirs(track, 1) end
+  end)
   limitToOneReaFir()
   turnOn()
   settle()
@@ -920,6 +985,43 @@ function tests.undo_and_redo_work_across_reallms_own_step()
   check("second redo", 1, "10", nil)
   turnOff()
   equal(fxStates(reaper.GetTrack(0, 0)), "11", "states after toggle off")
+  equal(chainPdcMode(reaper.GetTrack(0, 0)), "1", "mode after toggle off")
+end
+
+function tests.undoing_a_disarm_keeps_the_original_chain_pdc_mode()
+  armWithUndo()
+  userEdit("disarm", function() unmonitor(reaper.GetTrack(0, 0)) end)
+  waitStates(reaper.GetTrack(0, 0), "11")
+  settle()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  local track = reaper.GetTrack(0, 0)
+  equal(reaper.GetMediaTrackInfo_Value(track, "I_RECARM"), 1, "armed after undo")
+  equal(fxStates(track), "10", "states after undo")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+  equal(chainPdcMode(track), "1", "mode after toggle off")
+end
+
+function tests.undo_waits_for_fx_without_latency_while_bypassed()
+  armWithUndo(function(track) addLatencyFx(track, 4096) end)
+  reaper.Undo_DoUndo2(0)
+  settle()
+  settle()
+  equal(fxStates(reaper.GetTrack(0, 0)), "11", "states after undo")
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+end
+
+function tests.settings_take_effect_after_an_undo()
+  armWithUndo()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  settle()
+  equal(fxStates(reaper.GetTrack(0, 0)), "11", "states after undo")
+  setLimit(1)
+  waitStates(reaper.GetTrack(0, 0), "00")
 end
 
 function tests.continues_at_the_next_edit_after_an_undo()
@@ -1073,6 +1175,57 @@ function tests.replacing_an_active_parameter_change_applies_the_new_values()
   equal(value(), 0, "value after toggle off")
 end
 
+function tests.clearing_an_unused_parameter_change_changes_nothing()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  turnOn()
+  waitFor("val1", function() return reaper.TrackFX_GetParamNormalized(track, fx, 1) == 0.75 end)
+  settle()
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1 do
+    reaper.Llm_SetParameterChange("reallm_test", 99, 0, 0)
+    equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.75, "value")
+    coroutine.yield()
+  end
+end
+
+-- The script that sets the parameter changes starts after ReaLlm, and sets them one by one.
+function tests.active_parameter_changes_survive_reopening_the_project()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addFx(track, REAFIR)
+  reaper.TrackFX_SetParamNormalized(track, fx, 3, 0.125)
+  reaper.TrackFX_SetParamNormalized(track, fx, 4, 0.25)
+  local function near(param, expected)
+    local value = reaper.TrackFX_GetParamNormalized(reaper.GetTrack(0, 0), fx, param)
+    return math.abs(value - expected) < 0.01
+  end
+  local function setBoth()
+    reaper.Llm_SetParameterChange(REAFIR, 3, 0.5, 0.125)
+    reaper.Llm_SetParameterChange(REAFIR, 4, 0.75, 0.25)
+  end
+  setBoth()
+  turnOn()
+  waitFor("val1", function() return near(3, 0.5) and near(4, 0.75) end)
+  settle()
+  local file = saveProject("active_change")
+  turnOff()
+  reaper.Llm_SetParameterChange("", -666, 0, 0)
+  reaper.Main_openProject("noprompt:" .. file)
+  assert(near(3, 0.5) and near(4, 0.75), "values as saved")
+  turnOn()
+  settle()
+  assert(near(3, 0.125) and near(4, 0.25), "original values without the script")
+  setBoth()
+  settle()
+  unmonitor(reaper.GetTrack(0, 0))
+  settle()
+  assert(near(3, 0.125) and near(4, 0.25), "original values after monitoring ends")
+  equal(fxStates(reaper.GetTrack(0, 0)), "11", "states after monitoring ends")
+end
+
 function tests.setting_the_same_parameter_change_again_changes_nothing()
   local track = addMonitoredTrack()
   addLatencyFx(track, blockSize())
@@ -1115,6 +1268,19 @@ function tests.get_paths()
   equal(sorted(reaper.Llm_GetPaths(false, nil, nil)), "1,-1;1,2,-1", "all paths")
   equal(reaper.Llm_GetPaths(false, source, bus), "1,2", "between two tracks")
   equal(reaper.Llm_GetPaths(true, source, bus), "1:2,2", "with fx")
+end
+
+function tests.get_paths_lists_only_fx_that_are_disabled()
+  local source = addMonitoredTrack("source")
+  addReaFirs(source, 3)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(source, "100")
+  settle()
+  setEnabled(source, 1, true)
+  settle()
+  equal(fxStates(source), "110", "states")
+  equal(reaper.Llm_GetPaths(true, nil, nil), "1:3,-1", "paths")
 end
 
 function tests.get_paths_after_tracks_are_deleted()

@@ -35,6 +35,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(EnumProjects),
         REQUIRED_API(GetProjExtState),
         REQUIRED_API(GetSetMediaTrackInfo),
+        OPTIONAL_API(GetSetMediaTrackInfo_String),
         REQUIRED_API(GetTrack),
         REQUIRED_API(GetTrackAutomationMode),
         REQUIRED_API(GetTrackNumSends),
@@ -56,7 +57,6 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(Undo_EndBlock2),
         REQUIRED_API(guidToString),
         REQUIRED_API(plugin_register),
-        REQUIRED_API(time_precise),
     };
 
     for (const ApiFunc& func : funcs)
@@ -80,7 +80,7 @@ extern "C"
                                                            reaper_plugin_info_t* rec) -> int
     {
         (void)hInstance;
-        if (rec != nullptr && loadAPI(rec->GetFunc)) // (rec->GetFunc) == 0)
+        if (rec != nullptr && loadAPI(rec->GetFunc))
         {
             if (rec->GetFunc("Llm_Do"))
                 return 0;

@@ -52,8 +52,12 @@ public:
     void findPaths(Node fromNode, Node toNode, size_t maxPaths,
                    std::vector<std::vector<Node>>* paths)
     {
+        std::unordered_set<Node> leadsToNode;
+        std::vector<Node> unused;
+        collect(toNode, &reverseLinks, &leadsToNode, &unused);
+
         std::vector<Node> path;
-        visit(fromNode, toNode, maxPaths, &path, paths);
+        visit(fromNode, toNode, leadsToNode, maxPaths, &path, paths);
     }
 
 private:
@@ -68,10 +72,10 @@ private:
         nodes->push_back(node);
     }
 
-    void visit(Node node, Node toNode, size_t maxPaths, std::vector<Node>* path,
-               std::vector<std::vector<Node>>* paths)
+    void visit(Node node, Node toNode, const std::unordered_set<Node>& leadsToNode, size_t maxPaths,
+               std::vector<Node>* path, std::vector<std::vector<Node>>* paths)
     {
-        if (paths->size() >= maxPaths)
+        if (paths->size() >= maxPaths || leadsToNode.count(node) == 0)
             return;
         path->push_back(node);
         if (node == toNode)
@@ -82,7 +86,7 @@ private:
         {
             for (Node next : links[node])
                 if (std::find(path->begin(), path->end(), next) == path->end())
-                    visit(next, toNode, maxPaths, path, paths);
+                    visit(next, toNode, leadsToNode, maxPaths, path, paths);
         }
         path->pop_back();
     }

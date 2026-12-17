@@ -20,16 +20,32 @@
 #define DISABLED_PREFIX "llm "
 #define UNDO_STEP "ReaLlm"
 #define MONITORING_FX_OFFSET 0x1000000
-#define AUTOMATION_OVERRIDE_BYPASS 6
+#define AUTOMATION_OVERRIDE_TRIM_READ 0 // records no automation
 #define CLEAR_ALL_PARAMETER_CHANGES (-666)
 #define TICKS_PER_CYCLE 3
+#define UNDO_SETTLE_CYCLES 5 // until plugins report their latency after an undo
 #define TEXT_SIZE 2048
+
+// Saved states of an fx that ReaLlm disabled. Kept is a safe fx while ReaLlm is off.
+#define SAVED_DISABLED "0"
+#define SAVED_SAFE "1"
+#define SAVED_KEPT "2"
+
+// REAPER versions that added chain PDC, ignoring PDC, and reading a track's PDC mode.
+#define VERSION_CHAIN_PDC 6.20
+#define VERSION_IGNORE_PDC 6.72
+#define VERSION_READ_PDC_MODE 7.06
+
+// Track data that holds the PDC mode which ReaLlm replaced. It follows the track through undo,
+// redo, and duplication, just like the mode itself.
+#define TRACK_PDC_MODE "P_EXT:reallm_pdc_mode"
 
 // Values of REAPER's chain_pdc_mode.
 #define CHAIN_PDC_CLASSIC "0"
 #define CHAIN_PDC_DEFAULT "1"
 #define CHAIN_PDC_IGNORE "2"
 
+// Static containers may only throw when memory runs out while REAPER loads the plugin.
 // NOLINTBEGIN(bugprone-throwing-static-initialization)
 namespace reallm
 {
@@ -43,7 +59,6 @@ static double reaperVersion{0};
 static double pdcFactor{1.0};
 static bool includeMonitoringFx{false};
 static bool keepPdc{false};
-static bool skipRenaming{false};
 static std::unordered_set<std::string> safeFxNames;
 
 class ParameterChange
@@ -57,6 +72,14 @@ public:
 
 static std::vector<ParameterChange> parameterChanges;
 
+enum FxAction : unsigned char
+{
+    FX_KEEP,
+    FX_DISABLE,
+    FX_RESTORE,
+    FX_REMOVE_PREFIX,
+};
+
 class Fx
 {
 public:
@@ -69,29 +92,33 @@ public:
     bool safeByName{false};
     bool overLimit{false};
 
+    FxAction action{FX_KEEP};
+
     // Saved in the project.
-    bool controlled{false};       // ReaLlm disabled it, also when the user made it safe later
-    bool safe{false};             // the user enabled it again
-    bool parameterChanged{false}; // a parameter change replaces the bypass
+    bool controlled{false};    // ReaLlm disabled it, also when the user made it safe later
+    bool safe{false};          // the user enabled it again
+    bool renamed{false};       // ReaLlm added the prefix
+    std::string activeChanges; // parameter changes that replace the bypass
 };
 
-class Track
+struct Track
 {
-public:
-    MediaTrack* track{nullptr};
-    int firstFx{0};
-    int fxCount{0};
-    bool monitored{false};
-    int inputLatency{0}; // of the slowest monitored route to this track
+    MediaTrack* handle;
+    int firstFx;
+    int fxCount;
+    bool monitored;
+    int inputLatency; // of the slowest monitored route to this track
 };
 
 // A project as it is during one call from REAPER. It holds REAPER's pointers, which the user can
 // invalidate at any time after that, so never keep it for a later call.
+// Moving its containers may only throw when memory runs out.
 // NOLINTNEXTLINE(bugprone-exception-escape)
 class Project
 {
 public:
     ReaProject* handle{nullptr};
+    bool hasOldState{false}; // saved by ReaLlm 0.8 or older
     std::vector<Track> tracks;
     std::unordered_map<MediaTrack*, int> trackIndices;
     std::vector<Fx> fxs;
@@ -155,48 +182,81 @@ static void SaveText(ReaProject* project, const char* key, const std::string& te
                     std::to_string(text.size()).c_str());
 }
 
-static bool HasParameterChange(const std::string& fxName)
+// Format: "index:val1:val2|...".
+static std::string DescribeParameterChanges(const std::string& fxName)
 {
+    std::string text;
     for (const ParameterChange& change : parameterChanges)
-        if (fxName.find(change.fxName) != std::string::npos)
-            return true;
-    return false;
+    {
+        if (fxName.find(change.fxName) == std::string::npos)
+            continue;
+        char buffer[128];
+        snprintf(buffer, sizeof(buffer), "%d:%.17g:%.17g|", change.parameterIndex, change.val1,
+                 change.val2);
+        text += buffer;
+    }
+    return text;
 }
 
-// Format: "guid,safe,parameterChanged;...". Safe is 2 when it was saved while ReaLlm was off.
+static void LoadFxEntry(const std::vector<std::string>& fields, Fx* fx)
+{
+    bool hasPrefix = StartsWith(fx->name, DISABLED_PREFIX);
+    const std::string& state = fields[1];
+    if (state == SAVED_KEPT && !fx->enabled)
+        return; // the user disabled it while ReaLlm was off
+
+    std::string activeChanges;
+    if (fields[2] == "1")
+    {
+        activeChanges = fields.size() > 4 ? fields[4] : DescribeParameterChanges(fx->name);
+        if (activeChanges.empty())
+            return; // an older version did not save the original values
+    }
+
+    // While it is disabled, the prefix shows whether the user can have removed it.
+    bool renamed = fields.size() > 3 && fx->enabled ? fields[3] == "1" : hasPrefix;
+    if (state == SAVED_DISABLED && fx->enabled && renamed && !hasPrefix)
+        return; // an undo enabled it, since the user's bypass button keeps the prefix
+
+    fx->controlled = true;
+    fx->renamed = renamed;
+    fx->activeChanges = activeChanges;
+    fx->safe = state != SAVED_DISABLED || (fx->enabled && activeChanges.empty());
+}
+
+// Format: "guid,state,hasActiveChanges,renamed,activeChanges;...". ReaLlm 0.8 and older have only
+// the first three fields.
 static void LoadFxState(Project* project)
 {
+    char buffer[64] = "";
+    GetProjExtState(project->handle, STATE_SECTION, "reallm_format", buffer, sizeof(buffer));
+    bool hasFormat = buffer[0] != '\0';
+    GetProjExtState(project->handle, STATE_SECTION, "reallm_sz", buffer, sizeof(buffer));
+    project->hasOldState = !hasFormat && buffer[0] != '\0';
+
     std::unordered_map<std::string, std::vector<std::string>> entries;
     for (const std::string& entry : Split(LoadText(project->handle, "reallm"), ';'))
     {
         std::vector<std::string> fields = Split(entry, ',');
-        if (fields.size() == 3)
+        if (fields.size() >= 3)
             entries[fields[0]] = fields;
     }
 
     for (Fx& fx : project->fxs)
     {
-        bool hasPrefix = StartsWith(fx.name, DISABLED_PREFIX);
         auto entry = entries.find(fx.guid);
-        if (entry == entries.end())
+        if (entry != entries.end())
+        {
+            LoadFxEntry(entry->second, &fx);
+        }
+        else if (StartsWith(fx.name, DISABLED_PREFIX))
         {
             // ReaLlm disabled it, but a copy or a redo is not in the saved state.
-            fx.parameterChanged = hasPrefix && fx.enabled && HasParameterChange(fx.name);
-            fx.controlled = fx.parameterChanged || (hasPrefix && !fx.enabled);
-            continue;
+            if (fx.enabled)
+                fx.activeChanges = DescribeParameterChanges(fx.name);
+            fx.controlled = !fx.enabled || !fx.activeChanges.empty();
+            fx.renamed = true;
         }
-
-        std::string safe = entry->second[1];
-        bool parameterChanged = entry->second[2] == "1";
-        if (safe == "2" && !fx.enabled)
-            continue; // the user disabled it while ReaLlm was off
-        if (parameterChanged && !HasParameterChange(fx.name))
-            continue; // the parameter change has been cleared
-        if (safe == "0" && fx.enabled && !hasPrefix && !skipRenaming)
-            continue; // an undo enabled it, since the user's bypass button keeps the prefix
-        fx.controlled = true;
-        fx.parameterChanged = parameterChanged;
-        fx.safe = safe != "0" || (fx.enabled && !parameterChanged);
     }
 }
 
@@ -209,12 +269,15 @@ static void SaveFxState(Project* project, bool monitoring)
             continue;
         if (!text.empty())
             text += ';';
-        std::string safe = fx.safe ? "1" : "0";
+        const char* state = fx.safe ? SAVED_SAFE : SAVED_DISABLED;
         if (!monitoring)
-            safe = "2";
-        text += fx.guid + "," + safe + "," + (fx.parameterChanged ? "1" : "0");
+            state = SAVED_KEPT;
+        text += fx.guid + "," + state + "," + (fx.activeChanges.empty() ? "0," : "1,") +
+                (fx.renamed ? "1," : "0,") + fx.activeChanges;
     }
     SaveText(project->handle, "reallm", text);
+    if (!project->hasOldState)
+        SetProjExtState(project->handle, STATE_SECTION, "reallm_format", "2");
 }
 
 // Reading a project -----------------------------------------------------------------------------
@@ -277,8 +340,8 @@ static void ReadFx(MediaTrack* track, int index, Project* project)
 
 static void ReadTrack(MediaTrack* mediaTrack, Project* project)
 {
-    Track track;
-    track.track = mediaTrack;
+    Track track = {};
+    track.handle = mediaTrack;
     track.firstFx = (int)project->fxs.size();
     for (int i = 0; i < TrackFX_GetCount(mediaTrack); i++)
         ReadFx(mediaTrack, i, project);
@@ -335,12 +398,17 @@ static int RoundUpToBlock(int samples, int blockSize)
     return (samples + blockSize - 1) / blockSize * blockSize;
 }
 
+static bool KeepsPdc()
+{
+    return keepPdc || reaperVersion < VERSION_IGNORE_PDC;
+}
+
 static std::string GetChainPdcMode(MediaTrack* track)
 {
-    if (reaperVersion < 6.20)
+    if (reaperVersion < VERSION_CHAIN_PDC)
         return CHAIN_PDC_CLASSIC;
     std::string mode;
-    if (reaperVersion >= 7.06)
+    if (reaperVersion >= VERSION_READ_PDC_MODE)
         mode = GetFxConfig(track, 0, "chain_pdc_mode");
     return mode.empty() ? CHAIN_PDC_DEFAULT : mode;
 }
@@ -349,8 +417,8 @@ static std::string GetChainPdcMode(MediaTrack* track)
 static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 {
     int limit = (int)(blockSize * pdcFactor);
-    std::string mode = keepPdc ? GetChainPdcMode(track->track) : CHAIN_PDC_IGNORE;
-    bool isChainBypassed = *(int*)GetSetMediaTrackInfo(track->track, "I_FXEN", nullptr) == 0;
+    std::string mode = KeepsPdc() ? GetChainPdcMode(track->handle) : CHAIN_PDC_IGNORE;
+    bool isChainBypassed = *(int*)GetSetMediaTrackInfo(track->handle, "I_FXEN", nullptr) == 0;
     int chainLatency = 0;
 
     for (int i = track->firstFx; i < track->firstFx + track->fxCount; i++)
@@ -360,6 +428,8 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
             continue;
         if (!fx.controlled && !fx.enabled)
             continue;
+        if (!fx.activeChanges.empty() && fx.activeChanges != DescribeParameterChanges(fx.name))
+            continue; // restore the original values first, then decide again
         if (isChainBypassed && fx.index < MONITORING_FX_OFFSET)
         {
             fx.overLimit = fx.controlled && !fx.safe; // keep it disabled
@@ -370,7 +440,7 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
         // report none while bypassed. Keep those disabled for as long as they are monitored.
         bool isDisabledAgain = fx.safe && !fx.enabled;
         bool isSafe = fx.safeByName || (fx.safe && !isDisabledAgain);
-        if (fx.controlled && !isSafe && (fx.parameterChanged || fx.latency == 0))
+        if (fx.controlled && !isSafe && (!fx.activeChanges.empty() || fx.latency == 0))
         {
             fx.overLimit = true;
             fx.safe = false;
@@ -400,61 +470,47 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
     return track->inputLatency + chainLatency;
 }
 
-// Monitored tracks ignore PDC unless keepPdc is set. The modes that this replaced are saved in the
-// project as "track guid,mode;...".
+// Monitored tracks ignore PDC unless keepPdc is set. All others get their own mode back.
 static void UpdateChainPdcModes(Project* project)
 {
-    if (reaperVersion < 6.72)
+    if (reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
         return;
 
-    std::unordered_map<std::string, std::string> savedModes;
-    for (const std::string& entry : Split(LoadText(project->handle, "reallm_pdc_modes"), ';'))
-    {
-        std::vector<std::string> fields = Split(entry, ',');
-        if (fields.size() == 2)
-            savedModes[fields[0]] = fields[1];
-    }
-
-    std::string text;
     for (const Track& track : project->tracks)
     {
-        if (TrackFX_GetCount(track.track) == 0)
+        if (TrackFX_GetCount(track.handle) == 0)
             continue; // the mode belongs to the fx chain
 
-        std::string id = "master";
-        if (track.track != GetMasterTrack(project->handle))
+        char replacedMode[TEXT_SIZE] = "";
+        GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, false);
+        std::string mode = GetChainPdcMode(track.handle);
+        bool isIgnored = mode == CHAIN_PDC_IGNORE;
+        if (reaperVersion < VERSION_READ_PDC_MODE)
+            isIgnored = replacedMode[0] != '\0';
+
+        // ReaLlm 0.8 left tracks in this mode without saving the one they had.
+        if (track.monitored && isIgnored && replacedMode[0] == '\0' && project->hasOldState)
         {
-            char buffer[TEXT_SIZE] = "";
-            guidToString((GUID*)GetSetMediaTrackInfo(track.track, "GUID", nullptr), buffer);
-            id = buffer;
+            snprintf(replacedMode, sizeof(replacedMode), CHAIN_PDC_DEFAULT);
+            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
         }
 
-        auto saved = savedModes.find(id);
-        bool isSaved = saved != savedModes.end();
-        std::string mode = GetChainPdcMode(track.track);
-        // REAPER before 7.06 cannot report the mode, but a saved one means that it was replaced.
-        bool isIgnored = mode == CHAIN_PDC_IGNORE || (reaperVersion < 7.06 && isSaved);
-
-        if (track.monitored && !keepPdc)
+        if (track.monitored && !KeepsPdc())
         {
-            if (isIgnored && !isSaved)
-                continue; // the user's own setting
             if (isIgnored)
-                mode = saved->second;
-            else
-                TrackFX_SetNamedConfigParm(track.track, 0, "chain_pdc_mode", CHAIN_PDC_IGNORE);
-            if (!text.empty())
-                text += ';';
-            text += id;
-            text += ',';
-            text += mode;
+                continue;
+            TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", CHAIN_PDC_IGNORE);
+            snprintf(replacedMode, sizeof(replacedMode), "%s", mode.c_str());
+            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
         }
-        else if (isSaved && isIgnored)
+        else if (replacedMode[0] != '\0')
         {
-            TrackFX_SetNamedConfigParm(track.track, 0, "chain_pdc_mode", saved->second.c_str());
+            if (isIgnored)
+                TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", replacedMode);
+            replacedMode[0] = '\0';
+            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
         }
     }
-    SaveText(project->handle, "reallm_pdc_modes", text);
 }
 
 // Disabling and restoring fx --------------------------------------------------------------------
@@ -480,66 +536,44 @@ static void RemovePrefix(Fx* fx)
     TrackFX_SetNamedConfigParm(fx->track, fx->index, "renamed_name", name.c_str());
 }
 
-static bool ApplyParameterChanges(Fx* fx, bool disable)
+static void ApplyParameterChanges(Fx* fx, bool disable)
 {
-    bool isApplied = false;
-    for (const ParameterChange& change : parameterChanges)
+    for (const std::string& change : Split(fx->activeChanges, '|'))
     {
-        if (fx->name.find(change.fxName) == std::string::npos)
+        std::vector<std::string> fields = Split(change, ':');
+        if (fields.size() != 3)
             continue;
-        TrackFX_SetParamNormalized(fx->track, fx->index, change.parameterIndex,
-                                   disable ? change.val1 : change.val2);
-        isApplied = true;
+        int parameterIndex = (int)strtol(fields[0].c_str(), nullptr, 10);
+        double value = strtod(fields[disable ? 1 : 2].c_str(), nullptr);
+        TrackFX_SetParamNormalized(fx->track, fx->index, parameterIndex, value);
     }
-    return isApplied;
 }
 
 static void DisableFx(Fx* fx)
 {
     fx->controlled = true;
-    fx->parameterChanged = ApplyParameterChanges(fx, true);
-    if (!fx->parameterChanged)
+    fx->activeChanges = DescribeParameterChanges(fx->name);
+    if (fx->activeChanges.empty())
         TrackFX_SetEnabled(fx->track, fx->index, false);
-    if (!skipRenaming)
-        AddPrefix(fx);
+    else
+        ApplyParameterChanges(fx, true);
+    AddPrefix(fx);
+    // REAPER before 6.79 cannot rename fx.
+    fx->renamed = StartsWith(GetFxConfig(fx->track, fx->index, "renamed_name"), DISABLED_PREFIX);
 }
 
 static void RestoreFx(Fx* fx)
 {
-    if (fx->parameterChanged)
-        ApplyParameterChanges(fx, false);
-    else
+    if (fx->activeChanges.empty())
         TrackFX_SetEnabled(fx->track, fx->index, true);
+    else
+        ApplyParameterChanges(fx, false);
     fx->controlled = false;
     RemovePrefix(fx);
 }
 
-static void ChangeFx(Project* project, const std::vector<Fx*>& toDisable,
-                     const std::vector<Fx*>& toRestore, const std::vector<Fx*>& toRename)
+static void ChooseFxActions(Project* project, bool monitoring)
 {
-    if (toDisable.empty() && toRestore.empty() && toRename.empty())
-        return;
-
-    Undo_BeginBlock2(project->handle);
-    PreventUIRefresh(1);
-    int automationOverride = GetGlobalAutomationOverride();
-    SetGlobalAutomationOverride(AUTOMATION_OVERRIDE_BYPASS);
-    for (Fx* fx : toDisable)
-        DisableFx(fx);
-    for (Fx* fx : toRestore)
-        RestoreFx(fx);
-    for (Fx* fx : toRename)
-        RemovePrefix(fx);
-    SetGlobalAutomationOverride(automationOverride);
-    PreventUIRefresh(-1);
-    Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
-}
-
-static void ApplyFxChanges(Project* project, bool monitoring)
-{
-    std::vector<Fx*> toDisable;
-    std::vector<Fx*> toRestore;
-    std::vector<Fx*> toRename;
     for (Fx& fx : project->fxs)
     {
         bool hasPrefix = StartsWith(fx.name, DISABLED_PREFIX);
@@ -549,26 +583,76 @@ static void ApplyFxChanges(Project* project, bool monitoring)
             fx.controlled = false;
             fx.safe = false;
             if (hasPrefix)
-                toRename.push_back(&fx);
+                fx.action = FX_REMOVE_PREFIX;
             continue;
         }
-
         if (fx.overLimit && !fx.controlled)
-            toDisable.push_back(&fx);
+            fx.action = FX_DISABLE;
         else if (fx.controlled && !fx.safe && !fx.overLimit)
-            toRestore.push_back(&fx);
+            fx.action = FX_RESTORE;
         else if (hasPrefix && (!fx.controlled || !monitoring))
-            toRename.push_back(&fx);
+            fx.action = FX_REMOVE_PREFIX;
     }
-    ChangeFx(project, toDisable, toRestore, toRename);
 }
 
-// True when the user went back in the undo history to just before one of ReaLlm's own steps. Any
-// change there would discard the steps that the user can redo.
-static bool IsOwnStepUndone(ReaProject* project)
+static std::string DescribeFxActions(const Project& project)
 {
-    const char* nextRedo = Undo_CanRedo2(project);
-    return nextRedo && strcmp(nextRedo, UNDO_STEP) == 0;
+    std::string text;
+    for (const Fx& fx : project.fxs)
+        if (fx.action != FX_KEEP)
+            text += fx.guid + std::to_string(fx.action);
+    return text;
+}
+
+static void ApplyFxActions(Project* project)
+{
+    if (DescribeFxActions(*project).empty())
+        return;
+
+    Undo_BeginBlock2(project->handle);
+    PreventUIRefresh(1);
+    int automationOverride = GetGlobalAutomationOverride();
+    SetGlobalAutomationOverride(AUTOMATION_OVERRIDE_TRIM_READ);
+    for (Fx& fx : project->fxs)
+    {
+        if (fx.action == FX_DISABLE)
+            DisableFx(&fx);
+        else if (fx.action == FX_RESTORE)
+            RestoreFx(&fx);
+        else if (fx.action == FX_REMOVE_PREFIX)
+            RemovePrefix(&fx);
+    }
+    SetGlobalAutomationOverride(automationOverride);
+    PreventUIRefresh(-1);
+    Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
+}
+
+// True when the user went back in the undo history to just before one of ReaLlm's own steps. Doing
+// the same again would discard the steps that the user can redo, so wait until something else has
+// to be done.
+static bool IsWaitingForRedo(const Project& project)
+{
+    static ReaProject* waitingProject = nullptr; // only compared, since it can be closed
+    static std::string undoneActions;
+    static int cycles = 0;
+
+    const char* nextRedo = Undo_CanRedo2(project.handle);
+    if (isFirstCycle || !nextRedo || strcmp(nextRedo, UNDO_STEP) != 0)
+    {
+        waitingProject = nullptr;
+        return false;
+    }
+
+    std::string actions = DescribeFxActions(project);
+    if (waitingProject != project.handle)
+    {
+        waitingProject = project.handle;
+        cycles = 0;
+    }
+    cycles++;
+    if (cycles <= UNDO_SETTLE_CYCLES)
+        undoneActions = actions;
+    return actions == undoneActions;
 }
 
 static void RunCycle()
@@ -578,13 +662,7 @@ static void RunCycle()
     int blockSize = GetBlockSize();
     if (blockSize == 0)
         return;
-    if (!isFirstCycle && IsOwnStepUndone(GetCurrentProject()))
-        return;
-    isFirstCycle = false;
-    if (reaperVersion < 6.72)
-        keepPdc = true; // these versions cannot ignore PDC
 
-    double startTime = time_precise();
     Project project = ReadProject(GetCurrentProject());
     for (MediaTrack* mediaTrack : project.network.sortBetween(project.inputs, project.outputs))
     {
@@ -598,11 +676,12 @@ static void RunCycle()
         }
     }
     UpdateChainPdcModes(&project);
-    ApplyFxChanges(&project, true);
+    ChooseFxActions(&project, true);
+    if (IsWaitingForRedo(project))
+        return;
+    isFirstCycle = false;
+    ApplyFxActions(&project);
     SaveFxState(&project, true);
-
-    if (time_precise() - startTime > 1)
-        skipRenaming = true;
 }
 
 // Needs no audio device, since the user can turn ReaLlm off while audio is stopped.
@@ -612,10 +691,10 @@ static void RestoreAllProjects()
     {
         Project project = ReadProject(handle);
         UpdateChainPdcModes(&project);
-        ApplyFxChanges(&project, false);
+        ChooseFxActions(&project, false);
+        ApplyFxActions(&project);
         SaveFxState(&project, false);
     }
-    skipRenaming = false;
 }
 
 static void OnTimer()
@@ -713,38 +792,14 @@ static const char* defstring_SetParameterChange =
     "between values val1 and val2 for fx_name and parameter_index instead of "
     "disabling the effect. Use custom fx names to identify individual fx.";
 
-// Gives these fx their original values, so the next cycle decides about them again.
-static void RestoreParameterChanges(const std::string& fxName)
-{
-    for (int i = 0; ReaProject* handle = EnumProjects(i, nullptr, 0); i++)
-    {
-        Project project = ReadProject(handle);
-        std::vector<Fx*> toRestore;
-        for (Fx& fx : project.fxs)
-            if (fx.controlled && fx.parameterChanged && fx.name.find(fxName) != std::string::npos)
-                toRestore.push_back(&fx);
-        if (toRestore.empty())
-            continue;
-        ChangeFx(&project, {}, toRestore, {});
-        SaveFxState(&project, true);
-    }
-}
-
 static void SetParameterChange(const char* fxName, int parameterIndex, double val1, double val2)
 {
     if (parameterIndex == CLEAR_ALL_PARAMETER_CHANGES)
     {
-        RestoreParameterChanges("");
         parameterChanges.clear();
         return;
     }
 
-    for (const ParameterChange& change : parameterChanges)
-        if (change.fxName == fxName && change.parameterIndex == parameterIndex &&
-            change.val1 == val1 && change.val2 == val2)
-            return; // scripts may set the same change repeatedly
-
-    RestoreParameterChanges(fxName);
     for (int i = (int)parameterChanges.size() - 1; i >= 0; i--)
         if (parameterChanges[i].fxName == fxName &&
             parameterChanges[i].parameterIndex == parameterIndex)
@@ -782,7 +837,7 @@ static std::string FormatDisabledFx(const Track& track, const Project& project)
         const Fx& fx = project.fxs[i];
         if (fx.index >= MONITORING_FX_OFFSET && !includeMonitoringFx)
             continue;
-        if (StartsWith(fx.name, DISABLED_PREFIX))
+        if (fx.controlled && !fx.safe)
             text += (text.empty() ? ":" : ".") + std::to_string(fx.index + 1);
     }
     return text;
