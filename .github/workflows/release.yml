@@ -199,8 +199,7 @@ jobs:
       # An updated prerelease keeps its tag on the older commit, so build the branch's commit.
       checkout_ref: ${{ needs.prepare-release.outputs.is_update == 'true' && github.sha || needs.prepare-release.outputs.tag }}
       build_type: Release
-      windows_preset: windows-msvc-ninja-release
-      windows_artifact_dir: build/windows-msvc-ninja-release
+      windows_preset: windows-msvc-release
       run_tests: true
       artifact_prefix: release
       cache_key_prefix: release-

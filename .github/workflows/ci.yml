@@ -13,8 +13,7 @@ jobs:
     uses: ./.github/workflows/build-matrix.yml
     with:
       build_type: Debug
-      windows_preset: windows-msvc-ninja-debug
-      windows_artifact_dir: build/windows-msvc-ninja-debug
+      windows_preset: windows-msvc-debug
       run_tests: true
 
   clang-format-report:
@@ -23,19 +22,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Setup Homebrew
-        uses: Homebrew/actions/setup-homebrew@main
-
-      - name: Install clang-format and gersemi (Linuxbrew)
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew update
-          brew install clang-format gersemi
-          echo "$(brew --prefix clang-format)/bin" >> "$GITHUB_PATH"
-          clang-format --version
-          gersemi --version
 
       - name: Check formatting
         shell: bash
@@ -49,6 +35,7 @@ jobs:
             exit 0
           fi
 
+          clang-format --version
           clang-format --dry-run --Werror "${files[@]}"
 
       - name: Check CMake formatting
@@ -63,7 +50,7 @@ jobs:
             exit 0
           fi
 
-          gersemi --check "${cmake_files[@]}"
+          pipx run gersemi --check "${cmake_files[@]}"
 
   tooling-linux:
     name: Tooling Linux configure-build-test + clang-tidy
@@ -73,23 +60,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Setup Homebrew
-        uses: Homebrew/actions/setup-homebrew@main
-
-      - name: Install latest CMake (Linuxbrew)
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew update
-          brew install cmake
-          echo "$(brew --prefix cmake)/bin" >> "$GITHUB_PATH"
-          cmake --version
-
-      - name: Install tooling dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build clang clang-tidy
 
       - name: Cache CMake deps
         uses: actions/cache@v6
@@ -103,10 +73,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # CMake skips a missing clang-tidy without an error; this lookup fails the step instead.
+          clang_tidy="$(command -v clang-tidy)"
           cmake -B build/tooling -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCLANG_TIDY_PATH="$clang_tidy"
 
       - name: Build
         run: cmake --build build/tooling
@@ -147,20 +120,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Setup Homebrew
-        uses: Homebrew/actions/setup-homebrew@main
-
-      - name: Install Homebrew packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew update
-          brew install cmake llvm
-          echo "$(brew --prefix cmake)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          cmake --version
-          clang --version
 
       - name: Probe realtime sanitizer support
         if: matrix.requires_rtsan_probe

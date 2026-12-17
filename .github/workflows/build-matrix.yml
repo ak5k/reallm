@@ -9,19 +9,14 @@ on:
         default: ''
         type: string
       build_type:
-        description: CMake build type for Unix builds
+        description: CMake build type; has to match the configuration of windows_preset
         required: false
         default: Debug
         type: string
       windows_preset:
         description: CMake preset used for Windows configure/build
         required: false
-        default: windows-msvc-ninja-debug
-        type: string
-      windows_artifact_dir:
-        description: Build directory that contains Windows output artifacts
-        required: false
-        default: build/windows-msvc-ninja-debug
+        default: windows-msvc-debug
         type: string
       run_tests:
         description: Run ctest for matrix entries that do not opt out
@@ -59,35 +54,39 @@ jobs:
             os: ubuntu-latest
             platform: linux
             arch: i686
+            cross_compiler: g++-multilib
+            toolchain_prefix: i386-linux-gnu
             skip_tests: true
           - name: linux-armv7l
             os: ubuntu-latest
             platform: linux
             arch: armv7l
+            cross_compiler: g++-arm-linux-gnueabihf
+            toolchain_prefix: arm-linux-gnueabihf
             skip_tests: true
           - name: linux-aarch64
-            os: ubuntu-latest
+            os: ubuntu-26.04-arm
             platform: linux
             arch: aarch64
-            skip_tests: true
+            skip_tests: false
           - name: windows-x64
             os: windows-latest
             platform: windows
             arch: x64
-            msvc_arch: x64
+            msvc_platform: x64
             skip_tests: false
           - name: windows-x86
             os: windows-latest
             platform: windows
             arch: x86
-            msvc_arch: x86
+            msvc_platform: Win32
             skip_tests: true
           - name: windows-arm64ec
-            os: windows-latest
+            os: windows-11-arm
             platform: windows
             arch: arm64ec
-            msvc_arch: amd64_arm64
-            skip_tests: true
+            msvc_platform: ARM64EC
+            skip_tests: false
           - name: macos-x86_64
             os: macos-latest
             platform: macos
@@ -114,72 +113,26 @@ jobs:
           # CMake reads the version from the tags.
           fetch-depth: 0
 
-      - name: Setup Homebrew Unix
-        if: runner.os != 'Windows'
-        uses: Homebrew/actions/setup-homebrew@main
-
-      - name: Install Unix Homebrew packages
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          brew update
-          brew install cmake
-          echo "$(brew --prefix cmake)/bin" >> "$GITHUB_PATH"
-          cmake --version
-
-      - name: Install CMake Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          winget install --id Kitware.CMake --exact --source winget --accept-package-agreements --accept-source-agreements --silent --disable-interactivity --force
-
-          $cmakePaths = @(
-            'C:\Program Files\CMake\bin'
-          )
-
-          foreach ($pathEntry in $cmakePaths) {
-            $pathEntry | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            if (-not (($env:Path -split ';') -contains $pathEntry)) {
-              $env:Path = "$pathEntry;$env:Path"
-            }
-          }
-
-          cmake --version
-
       - name: Cache CMake deps
         uses: actions/cache@v6
         with:
           path: |
             build/_deps
-            ${{ inputs.windows_artifact_dir }}/_deps
+            build/${{ inputs.windows_preset }}/_deps
           key: >-
             ${{ inputs.cache_key_prefix }}${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
 
       - name: Setup Linux cross compiler
-        if: matrix.platform == 'linux' && matrix.arch != 'x86_64'
+        if: matrix.cross_compiler
         shell: bash
         run: |
           set -euo pipefail
 
-          case "$ARCH" in
-            i686) compiler=g++-multilib prefix=i386-linux-gnu ;;
-            armv7l) compiler=g++-arm-linux-gnueabihf prefix=arm-linux-gnueabihf ;;
-            aarch64) compiler=g++-aarch64-linux-gnu prefix=aarch64-linux-gnu ;;
-            *)
-              echo "Unsupported ARCH: $ARCH" >&2
-              exit 1
-              ;;
-          esac
-
           sudo apt-get update
-          sudo apt-get install -y "$compiler"
+          sudo apt-get install -y "${{ matrix.cross_compiler }}"
           {
             echo "TOOLCHAIN=${GITHUB_WORKSPACE}/cmake/linux-cross.cmake"
-            echo "TOOLCHAIN_PREFIX=${prefix}"
+            echo "TOOLCHAIN_PREFIX=${{ matrix.toolchain_prefix }}"
           } >> "$GITHUB_ENV"
 
       - name: Setup macOS build environment
@@ -194,19 +147,6 @@ jobs:
             sudo rm -rf /Library/Frameworks/Mono.framework
           fi
 
-      - name: Setup MSVC developer command prompt
-        if: matrix.platform == 'windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.msvc_arch }}
-
-      - name: Setup ARM64EC flags
-        if: matrix.platform == 'windows' && matrix.arch == 'arm64ec'
-        shell: pwsh
-        run: |
-          'CFLAGS=-arm64EC' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          'CXXFLAGS=-arm64EC' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
       - name: Configure Unix
         if: runner.os != 'Windows'
         shell: bash
@@ -216,6 +156,8 @@ jobs:
             -B build
             -DCMAKE_BUILD_TYPE=${{ inputs.build_type }}
             -DCMAKE_OSX_ARCHITECTURES="$ARCH"
+            # The tooling and sanitizer jobs in ci.yml run clang-tidy.
+            -DCLANG_TIDY_ENABLE=OFF
           )
 
           if [ -n "${DEPLOY_TARGET:-}" ]; then
@@ -231,7 +173,7 @@ jobs:
       - name: Configure Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: cmake --preset ${{ inputs.windows_preset }}
+        run: cmake --preset ${{ inputs.windows_preset }} -A ${{ matrix.msvc_platform }}
 
       - name: Build Unix
         if: runner.os != 'Windows'
@@ -251,7 +193,7 @@ jobs:
       - name: Test Windows
         if: runner.os == 'Windows' && inputs.run_tests && !matrix.skip_tests
         shell: pwsh
-        run: ctest --test-dir ${{ inputs.windows_artifact_dir }} --output-on-failure
+        run: ctest --test-dir build/${{ inputs.windows_preset }} -C ${{ inputs.build_type }} --output-on-failure
 
       - name: Upload Linux artifacts
         if: always() && matrix.platform == 'linux'
@@ -260,7 +202,7 @@ jobs:
           name: ${{ inputs.artifact_prefix != '' && format('{0}-{1}', inputs.artifact_prefix, matrix.name) || matrix.name }}
           path: |
             build/*.so
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload macOS artifacts
         if: always() && matrix.platform == 'macos'
@@ -269,7 +211,7 @@ jobs:
           name: ${{ inputs.artifact_prefix != '' && format('{0}-{1}', inputs.artifact_prefix, matrix.name) || matrix.name }}
           path: |
             build/*.dylib
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload Windows artifacts
         if: always() && matrix.platform == 'windows'
@@ -277,6 +219,6 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix != '' && format('{0}-{1}', inputs.artifact_prefix, matrix.name) || matrix.name }}
           path: |
-            ${{ inputs.windows_artifact_dir }}/*.dll
-            ${{ inputs.windows_artifact_dir }}/*.pdb
-          if-no-files-found: warn
+            build/${{ inputs.windows_preset }}/${{ inputs.build_type }}/*.dll
+            build/${{ inputs.windows_preset }}/${{ inputs.build_type }}/*.pdb
+          if-no-files-found: error
