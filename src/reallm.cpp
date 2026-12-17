@@ -342,6 +342,7 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 {
     int limit = (int)(blockSize * pdcFactor);
     std::string mode = keepPdc ? GetChainPdcMode(track->track) : CHAIN_PDC_IGNORE;
+    bool isChainBypassed = *(int*)GetSetMediaTrackInfo(track->track, "I_FXEN", nullptr) == 0;
     int chainLatency = 0;
 
     for (int i = track->firstFx; i < track->firstFx + track->fxCount; i++)
@@ -349,17 +350,22 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
         Fx& fx = project->fxs[i];
         if (fx.index >= MONITORING_FX_OFFSET && !includeMonitoringFx)
             continue;
-        if (fx.controlled && fx.safe && !fx.enabled)
-            fx.safe = false; // the user disabled it again
         if (!fx.controlled && !fx.enabled)
             continue;
+        if (isChainBypassed && fx.index < MONITORING_FX_OFFSET)
+        {
+            fx.overLimit = fx.controlled && !fx.safe; // keep it disabled
+            continue;
+        }
 
         // The original latency is unknown while a parameter change is active, and for plugins that
         // report none while bypassed. Keep those disabled for as long as they are monitored.
-        bool isSafe = fx.safe || fx.safeByName;
+        bool isDisabledAgain = fx.safe && !fx.enabled;
+        bool isSafe = fx.safeByName || (fx.safe && !isDisabledAgain);
         if (fx.controlled && !isSafe && (fx.parameterChanged || fx.latency == 0))
         {
             fx.overLimit = true;
+            fx.safe = false;
             continue;
         }
 
@@ -371,9 +377,14 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
             addedLatency = RoundUpToBlock(newChainLatency, blockSize);
 
         if (fx.latency > 0 && !isSafe && track->inputLatency + addedLatency > limit)
+        {
             fx.overLimit = true;
-        else
+            fx.safe = false;
+        }
+        else if (!isDisabledAgain)
+        {
             chainLatency = newChainLatency;
+        }
     }
 
     if (mode != CHAIN_PDC_IGNORE)
@@ -502,13 +513,24 @@ static void ApplyFxChanges(Project* project, bool monitoring)
     std::vector<Fx*> toRename;
     for (Fx& fx : project->fxs)
     {
+        bool hasPrefix = StartsWith(fx.name, DISABLED_PREFIX);
+        if (fx.controlled && fx.safe && !fx.enabled)
+        {
+            // The user disabled a safe fx that ReaLlm has no reason to disable.
+            fx.controlled = false;
+            fx.safe = false;
+            if (hasPrefix)
+                toRename.push_back(&fx);
+            continue;
+        }
+
         // Copies of disabled fx have the prefix, but are not in the saved state.
-        bool isOrphan = !fx.controlled && StartsWith(fx.name, DISABLED_PREFIX);
+        bool isOrphan = !fx.controlled && hasPrefix;
         if (fx.overLimit && !fx.controlled)
             toDisable.push_back(&fx);
         else if (isOrphan || (fx.controlled && !fx.safe && !fx.overLimit))
             toRestore.push_back(&fx);
-        else if (!monitoring && fx.controlled && StartsWith(fx.name, DISABLED_PREFIX))
+        else if (!monitoring && fx.controlled && hasPrefix)
             toRename.push_back(&fx);
     }
     if (toDisable.empty() && toRestore.empty() && toRename.empty())

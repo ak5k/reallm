@@ -50,6 +50,14 @@ local function addTrack(name)
   return track
 end
 
+-- Adds a track whose only output is the given track, or none.
+local function addTrackInto(destination, name)
+  local track = addTrack(name)
+  reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
+  if destination then reaper.CreateTrackSend(track, destination) end
+  return track
+end
+
 -- Monitored, but without a hardware input, so a live microphone never reaches the output.
 local function monitor(track)
   reaper.SetMediaTrackInfo_Value(track, "I_RECINPUT", NO_INPUT)
@@ -309,14 +317,6 @@ function tests.handles_offline_fx()
   turnOff()
   equal(fxStates(track), "11", "states after toggle off")
   equal(reaper.TrackFX_GetOffline(track, 0), true, "offline")
-end
-
--- Adds a track whose only output is the given track, or none.
-local function addTrackInto(destination, name)
-  local track = addTrack(name)
-  reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
-  if destination then reaper.CreateTrackSend(track, destination) end
-  return track
 end
 
 -- A folder in a folder with a monitored child, one ReaFir on each.
@@ -686,6 +686,199 @@ function tests.safe_name_reenables_fx_disabled_earlier()
   waitStates(track, "10")
   reaper.Llm_SetSafed("Keep me", true)
   waitStates(track, "11")
+end
+
+-- Chains with plugins that the user bypassed ---------------------------------
+
+function tests.mixed_chain_keeps_every_user_choice()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 6)
+  setEnabled(track, 1, false)
+  setEnabled(track, 4, false)
+  setLimit(2 * REAFIR_LATENCY)
+  turnOn()
+  waitStates(track, "101000")
+  settle()
+  equal(fxStates(track), "101000", "stable states")
+  unmonitor(track)
+  waitStates(track, "101101")
+  monitor(track)
+  waitStates(track, "101000")
+  turnOff()
+  equal(fxStates(track), "101101", "states after toggle off")
+  for fx = 0, 5 do equal(renamedName(track, fx), "", "name of fx " .. fx + 1) end
+end
+
+function tests.mixed_chain_across_buses_keeps_every_user_choice()
+  local source, bus = addMonitoredTrack("source"), addTrack("bus")
+  local master = reaper.GetMasterTrack(0)
+  reaper.SetMediaTrackInfo_Value(source, "B_MAINSEND", 0)
+  reaper.CreateTrackSend(source, bus)
+  for _, track in ipairs { source, bus, master } do addReaFirs(track, 3) end
+  setEnabled(source, 0, false)
+  setEnabled(source, 1, false)
+  setEnabled(bus, 1, false)
+  setEnabled(master, 2, false)
+  setLimit(2 * REAFIR_LATENCY)
+  turnOn()
+  waitStates(master, "000")
+  equal(fxStates(source) .. " " .. fxStates(bus), "001 100", "source and bus")
+  turnOff()
+  equal(fxStates(source) .. " " .. fxStates(bus) .. " " .. fxStates(master), "001 101 110",
+    "states after toggle off")
+end
+
+function tests.bypassing_one_fx_makes_room_for_the_next()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 3)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "100")
+  setEnabled(track, 0, false)
+  waitStates(track, "010")
+  setEnabled(track, 0, true)
+  waitStates(track, "100")
+  setEnabled(track, 0, false)
+  waitStates(track, "010")
+  turnOff()
+  equal(fxStates(track), "011", "states after toggle off")
+end
+
+function tests.fx_bypassed_on_an_unmonitored_track_stays_bypassed()
+  local track = addTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  setEnabled(track, 1, false)
+  settle()
+  monitor(track)
+  settle()
+  unmonitor(track)
+  settle()
+  equal(fxStates(track), "10", "states")
+  turnOff()
+  equal(fxStates(track), "10", "states after toggle off")
+end
+
+function tests.safe_fx_bypassed_again_stays_bypassed_when_it_fits()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  setEnabled(track, 0, false)
+  settle()
+  setEnabled(track, 1, false)
+  settle()
+  equal(fxStates(track), "00", "states")
+  turnOff()
+  equal(fxStates(track), "00", "states after toggle off")
+  equal(renamedName(track, 1), "", "name after toggle off")
+end
+
+function tests.safe_fx_bypassed_while_unmonitored_stays_bypassed()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  unmonitor(track)
+  settle()
+  setEnabled(track, 1, false)
+  settle()
+  monitor(track)
+  settle()
+  unmonitor(track)
+  settle()
+  equal(fxStates(track), "10", "states")
+end
+
+function tests.bypassed_fx_chain_adds_no_latency()
+  local source, bus = addMonitoredTrack("source"), addTrack("bus")
+  reaper.SetMediaTrackInfo_Value(source, "B_MAINSEND", 0)
+  reaper.CreateTrackSend(source, bus)
+  addReaFirs(source, 1)
+  addReaFirs(bus, 1)
+  reaper.SetMediaTrackInfo_Value(source, "I_FXEN", 0)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  equal(fxStates(bus), "1", "bus while the source chain is bypassed")
+  reaper.SetMediaTrackInfo_Value(source, "I_FXEN", 1)
+  waitStates(bus, "0")
+end
+
+function tests.mixed_chain_with_offline_and_zero_latency_fx()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, 0)
+  addReaFirs(track, 2)
+  addLatencyFx(track, 0)
+  addReaFirs(track, 1)
+  setEnabled(track, 1, false)
+  reaper.TrackFX_SetOffline(track, 1, true)
+  setEnabled(track, 3, false)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10100")
+  turnOff()
+  equal(fxStates(track), "10101", "states after toggle off")
+  equal(reaper.TrackFX_GetOffline(track, 1), true, "offline")
+end
+
+-- The user clicks random bypass buttons. Nothing else may decide about a plugin that the user
+-- bypassed, and every other plugin must be on again in the end.
+function tests.random_user_bypasses_are_respected()
+  math.randomseed(tonumber(os.getenv("REALLM_TEST_SEED")) or 1)
+  local tracks = { addTrack("bus") }
+  for i = 2, 4 do tracks[i] = addTrackInto(tracks[1], "source") end
+  local userBypassed = {}
+  for i, track in ipairs(tracks) do
+    addReaFirs(track, 4)
+    userBypassed[i] = {}
+    for fx = 0, 3 do
+      userBypassed[i][fx] = math.random() < 0.3
+      setEnabled(track, fx, not userBypassed[i][fx])
+    end
+    if i > 1 then monitor(track) end
+  end
+  setLimit(2 * REAFIR_LATENCY)
+  turnOn()
+  settle()
+  local log = {}
+  for step = 1, 40 do
+    local i, fx = math.random(#tracks), math.random(0, 3)
+    local wasOn = enabled(tracks[i], fx)
+    local wasSafe = (";" .. reaper.Llm_GetSafed() .. ";"):find(";" .. i .. ":" .. fx + 1 .. ";", 1, true)
+    setEnabled(tracks[i], fx, not wasOn)
+    log[#log + 1] = i .. ":" .. fx + 1 .. (wasOn and " off" or " on")
+    sleep(0.35)
+    local now = enabled(tracks[i], fx)
+    local last = table.concat(log, ", ")
+    if wasOn then
+      assert(not now, "step " .. step .. ": a bypassed plugin came back on; " .. last)
+      -- ReaLlm takes over a safe plugin again if it exceeds the limit.
+      local controlled = renamedName(tracks[i], fx):sub(1, 4) == "llm "
+      assert(not controlled or wasSafe, "step " .. step .. ": took over a user bypass; " .. last)
+      userBypassed[i][fx] = not controlled
+    else
+      userBypassed[i][fx] = false
+    end
+  end
+  turnOff()
+  for i, track in ipairs(tracks) do
+    for fx = 0, 3 do
+      equal(enabled(track, fx), not userBypassed[i][fx],
+        "fx " .. i .. ":" .. fx + 1 .. " after " .. table.concat(log, ", "))
+      equal(renamedName(track, fx), "", "name")
+    end
+  end
 end
 
 -- Parameter changes ----------------------------------------------------------
