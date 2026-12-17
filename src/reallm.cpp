@@ -2,8 +2,10 @@
 #include "network.h"
 #include "reaper_vararg.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -12,1013 +14,657 @@
 #include <WDL/wdltypes.h>
 #include <reaper_plugin_functions.h>
 
-// NOLINTBEGIN(bugprone-throwing-static-initialization,bugprone-unused-local-non-trivial-variable)
+#define ACTION_ID "AK5K_REALLM"
+#define ACTION_NAME "ReaLlm: REAPER Low latency monitoring"
+#define STATE_SECTION "ak5k"
+#define DISABLED_PREFIX "llm "
+#define MONITORING_FX_OFFSET 0x1000000
+#define AUTOMATION_OVERRIDE_BYPASS 6
+#define CLEAR_ALL_PARAMETER_CHANGES (-666)
+#define TICKS_PER_CYCLE 3
+#define TEXT_SIZE 2048
+
+// Values of REAPER's chain_pdc_mode.
+#define CHAIN_PDC_CLASSIC "0"
+#define CHAIN_PDC_DEFAULT "1"
+#define CHAIN_PDC_IGNORE "2"
+
+// NOLINTBEGIN(bugprone-throwing-static-initialization)
 namespace reallm
 {
 
-int command_id{0};
-bool toggle_action_state{false};
-constexpr auto command_name = "AK5K_REALLM";
-constexpr auto action_name = "ReaLlm: REAPER Low latency monitoring";
-custom_action_register_t action = {0, command_name, action_name, nullptr};
-void main();
+static custom_action_register_t action = {0, ACTION_ID, ACTION_NAME, nullptr};
+static int commandId{0};
+static bool isOn{false};
+static double reaperVersion{0};
 
-int pdc_limit;
-int bsize;
-double reaperVersion = 0;
-double pdc_factor{1.0};
-bool shutdown{false};
-bool include_monitoring_fx{false};
-bool keep_pdc{false};
-bool no_renaming{false};
+static double pdcFactor{1.0};
+static bool includeMonitoringFx{false};
+static bool keepPdc{false};
+static bool skipRenaming{false};
+static std::unordered_set<std::string> safeFxNames;
 
-Network<MediaTrack*> network;
-std::vector<MediaTrack*> inputTracks;
-std::vector<MediaTrack*> outputTracks;
-std::unordered_set<std::string> safed_fx_names;
-
-constexpr auto prefix_string = "llm ";
-
-unsigned int largestPowerOfTwo(unsigned int n)
+class ParameterChange
 {
-    n |= n >> 1;
-    n |= n >> 2;
-    n |= n >> 4;
-    n |= n >> 8;
-    n |= n >> 16;
-
-    return (n + 1) >> 1;
-}
-
-template <typename T>
-static inline T min(T a, T b)
-{
-    return a < b ? a : b;
-}
-
-template <typename T>
-static inline T max(T a, T b)
-{
-    return a > b ? a : b;
-}
-
-struct ParameterChange
-{
-    ParameterChange(const char* fx_name, int parameter_index, double val1, double val2)
-        : fx_name(fx_name), parameter_index(parameter_index), val1(val1), val2(val2)
-    {
-    }
-
-    std::string fx_name;
-    int parameter_index;
+public:
+    std::string fxName;
+    int parameterIndex;
     double val1;
     double val2;
 };
 
-std::vector<ParameterChange> parameter_changes;
+static std::vector<ParameterChange> parameterChanges;
 
-class TrackFx
+class Fx
 {
 public:
-    TrackFx() : g(nullptr), tr(nullptr), fx_index(-1), isSafe(false), buf{}
-    {
-    }
-
-    TrackFx(GUID* g, MediaTrack* tr, int fx_index)
-        : g(g), tr(tr), fx_index(fx_index), isSafe(false), buf{}
-    {
-    }
-
-    void enable()
-    {
-        if (name.empty())
-        {
-            TrackFX_GetFXName(tr, fx_index, buf, BUFSIZ);
-            name = buf;
-        }
-        auto parameter_changed = false;
-        if (hasParameterChange)
-        {
-            for (auto&& i : parameter_changes)
-            {
-                if (name.find(i.fx_name) != std::string::npos)
-                {
-                    TrackFX_SetParamNormalized(tr, fx_index, i.parameter_index, i.val2);
-                    hasParameterChange = false;
-                    parameter_changed = true;
-                }
-            }
-        }
-        if (!no_renaming)
-        {
-            TrackFX_GetNamedConfigParm(tr, fx_index, "renamed_name", buf, BUFSIZ);
-            std::string str = buf;
-            std::string substr = prefix_string;
-            size_t pos = str.find(substr);
-            if (pos != std::string::npos)
-            {
-                // The string contains the substring, so remove it
-                str.erase(pos, substr.size());
-            }
-            TrackFX_GetNamedConfigParm(tr, fx_index, "fx_name", buf, BUFSIZ);
-            if (str == buf)
-                TrackFX_SetNamedConfigParm(tr, fx_index, "renamed_name", "");
-            else
-                TrackFX_SetNamedConfigParm(tr, fx_index, "renamed_name", str.c_str());
-        }
-        if (hasParameterChange || parameter_changed)
-            return;
-        TrackFX_SetEnabled(tr, fx_index, true);
-    }
-
-    void disable()
-    {
-        if (name.empty())
-        {
-            TrackFX_GetFXName(tr, fx_index, buf, BUFSIZ);
-            name = buf;
-        }
-        auto parameter_changed = false;
-        for (auto&& i : parameter_changes)
-        {
-            if (name.find(i.fx_name) != std::string::npos)
-            {
-                if (!hasParameterChange)
-                {
-                    hasParameterChange = true;
-                    TrackFX_SetParamNormalized(tr, fx_index, i.parameter_index, i.val1);
-                    parameter_changed = true;
-                }
-            }
-        }
-        if (!no_renaming)
-        {
-            std::string str;
-            TrackFX_GetNamedConfigParm(tr, fx_index, "renamed_name", buf, BUFSIZ);
-            str = buf;
-            if (str.empty())
-            {
-                TrackFX_GetNamedConfigParm(tr, fx_index, "fx_name", buf, BUFSIZ);
-                str = buf;
-            }
-            std::string prefix = prefix_string;
-            if (!(str.substr(0, prefix.size()) == prefix))
-                TrackFX_SetNamedConfigParm(tr, fx_index, "renamed_name", (prefix + str).c_str());
-        }
-        if (hasParameterChange || parameter_changed)
-            return;
-        TrackFX_SetEnabled(tr, fx_index, false);
-    }
-
-    int getPdc() const
-    {
-        char pdcBuf[BUFSIZ];
-        TrackFX_GetNamedConfigParm(tr, fx_index, "pdc", pdcBuf, BUFSIZ);
-        auto pdc = pdcBuf[0] != '\0' ? std::stoi(pdcBuf) : 0;
-        return pdc;
-    }
-
-    bool getSafe() const
-    {
-        return isSafe;
-    }
-
-    void setSafe(bool isSafe)
-    {
-        this->isSafe = isSafe;
-    }
-
-    GUID* getGuid() const
-    {
-        return g;
-    }
-
-    std::string getGuidString() const
-    {
-        char guidBuf[BUFSIZ];
-        if (ValidatePtr2(0, tr, "MediaTrack*"))
-        {
-            guidToString(g, guidBuf);
-            return guidBuf;
-        }
-        return "";
-    }
-
-    bool getEnabled() const
-    {
-        return TrackFX_GetEnabled(tr, fx_index);
-    }
-
-    MediaTrack* getTrack() const
-    {
-        return tr;
-    }
-
-    int getFxIndex() const
-    {
-        return fx_index;
-    }
-
-    bool getParameterChange() const
-    {
-        return hasParameterChange;
-    }
-
-    void setParameterChange(bool hasParameterChange)
-    {
-        this->hasParameterChange = hasParameterChange;
-    }
-
-private:
-    GUID* g{};
-    MediaTrack* tr;
-    int fx_index;
-    bool isSafe;
-    char buf[BUFSIZ];
+    MediaTrack* track{nullptr};
+    int index{0};
+    std::string guid;
     std::string name;
-    bool hasParameterChange{false};
+    int latency{0};
+    bool enabled{false};
+    bool safeByName{false};
+    bool overLimit{false};
+
+    // Saved in the project.
+    bool controlled{false};       // ReaLlm disabled it, also when the user made it safe later
+    bool safe{false};             // the user enabled it again
+    bool parameterChanged{false}; // a parameter change replaces the bypass
 };
 
-std::unordered_map<GUID*, TrackFx> fx_map;
-std::unordered_set<TrackFx*> fx_set_prev;
-
-std::vector<MediaTrack*> GetAllTrackSendDestinations(MediaTrack* sourceTrack);
-std::vector<std::vector<MediaTrack*>> findAllPaths(Network<MediaTrack*>& network,
-                                                   std::vector<MediaTrack*>& inputTracks,
-                                                   std::vector<MediaTrack*>& outputTracks);
-int CalculateTrackPdc(MediaTrack* tr, int initial_pdc, std::unordered_set<TrackFx*>& fx_set);
-std::string serializeFxSet(std::unordered_set<TrackFx*>& fx_to_disable);
-std::unordered_set<TrackFx*> deserializeFxSet(const std::string& serialized);
-
-enum RuntimePhase : uint8_t
+class Track
 {
-    Idle,
-    BuildSnapshot,
-    Analyze,
-    Apply,
-    Persist
+public:
+    MediaTrack* track{nullptr};
+    int firstFx{0};
+    int fxCount{0};
+    bool monitored{false};
 };
 
-struct RuntimeState
+// A project as it is during one call from REAPER. It holds REAPER's pointers, which the user can
+// invalidate at any time after that, so never keep it for a later call.
+// NOLINTNEXTLINE(bugprone-exception-escape)
+class Project
 {
-    RuntimePhase phase{RuntimePhase::Idle};
-    int trackCursor{0};
-    int totalTracksWithMaster{0};
-    int buildVersion{0};
-    int snapshotVersion{0};
-    int ticksSinceBuild{0};
-    bool snapshotReady{false};
-
-    Network<MediaTrack*> pendingNetwork;
-    std::unordered_map<GUID*, TrackFx> pendingFxMap;
-    std::vector<MediaTrack*> pendingInputTracks;
-    std::vector<MediaTrack*> pendingOutputTracks;
-    std::unordered_set<TrackFx*> pendingOrphans;
-    std::unordered_set<TrackFx*> orphanCandidates;
-
+public:
+    ReaProject* handle{nullptr};
+    std::vector<Track> tracks;
+    std::unordered_map<MediaTrack*, int> trackIndices;
+    std::vector<Fx> fxs;
+    Network<MediaTrack*> network;
+    std::vector<MediaTrack*> inputs;
+    std::vector<MediaTrack*> outputs;
     std::vector<std::vector<MediaTrack*>> paths;
-    std::unordered_set<TrackFx*> desiredDisableSet;
-    std::unordered_set<TrackFx*> desiredFinalSet;
-    std::vector<TrackFx*> disableQueue;
-    std::vector<TrackFx*> enableQueue;
-    std::vector<TrackFx*> orphanEnableQueue;
-    size_t disableCursor{0};
-    size_t enableCursor{0};
-    size_t orphanCursor{0};
-    bool applyUndoOpen{false};
-    int applyAutomationOverride{0};
-
-    std::string stateBuffer;
 };
 
-static RuntimeState runtime;
-
-constexpr int kTrackScanBudgetPerTick = 6;
-constexpr int kFxApplyBudgetPerTick = 16;
-constexpr int kBuildRefreshIntervalTicks = 3;
-
-void resetPlanQueues(RuntimeState& rt)
+static bool StartsWith(const std::string& text, const char* prefix)
 {
-    rt.disableQueue.clear();
-    rt.enableQueue.clear();
-    rt.orphanEnableQueue.clear();
-    rt.disableCursor = 0;
-    rt.enableCursor = 0;
-    rt.orphanCursor = 0;
+    return text.compare(0, strlen(prefix), prefix) == 0;
 }
 
-void closeApplyUndoIfOpen(RuntimeState& rt)
+static std::vector<std::string> Split(const std::string& text, char separator)
 {
-    if (!rt.applyUndoOpen)
-        return;
-
-    SetGlobalAutomationOverride(rt.applyAutomationOverride);
-    Undo_EndBlock("ReaLlm", UNDO_STATE_FX);
-    rt.applyAutomationOverride = 0;
-    rt.applyUndoOpen = false;
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start < text.size())
+    {
+        size_t end = std::min(text.find(separator, start), text.size());
+        parts.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    return parts;
 }
 
-void beginSnapshotBuild(RuntimeState& rt)
+static void CopyText(const std::string& text, char* buffer, int bufferSize)
 {
-    rt.phase = RuntimePhase::BuildSnapshot;
-    rt.trackCursor = 0;
-    rt.totalTracksWithMaster = GetNumTracks() + 1;
-    rt.buildVersion++;
-    rt.ticksSinceBuild = 0;
-
-    rt.pendingNetwork.clear();
-    rt.pendingFxMap.clear();
-    rt.pendingInputTracks.clear();
-    rt.pendingOutputTracks.clear();
-    rt.pendingOrphans.clear();
-
-    rt.pendingInputTracks.reserve(static_cast<size_t>(rt.totalTracksWithMaster));
-    rt.pendingOutputTracks.reserve(static_cast<size_t>(rt.totalTracksWithMaster));
+    if (buffer && bufferSize > 0)
+        snprintf(buffer, bufferSize, "%s", text.c_str());
 }
 
-void appendTrackToPendingSnapshot(RuntimeState& rt, int trackIndex, char* buf)
+static std::string GetFxConfig(MediaTrack* track, int fxIndex, const char* name)
 {
-    const int num_tracks = rt.totalTracksWithMaster - 1;
-    MediaTrack* tr = nullptr;
-    if (trackIndex == num_tracks)
-        tr = GetMasterTrack(NULL);
-    else
-        tr = GetTrack(0, trackIndex);
-
-    if (!tr)
-        return;
-
-    rt.pendingNetwork.addNode(tr);
-    auto destinations = GetAllTrackSendDestinations(tr);
-    for (auto&& dest : destinations)
-        rt.pendingNetwork.addLink(tr, dest);
-
-    if (GetTrackNumSends(tr, 1) > 0)
-        rt.pendingOutputTracks.push_back(tr);
-
-    auto i_recarm = *(int*)GetSetMediaTrackInfo(tr, "I_RECARM", NULL);
-    auto i_recmon = *(int*)GetSetMediaTrackInfo(tr, "I_RECMON", NULL);
-    auto tr_auto_mode = GetTrackAutomationMode(tr);
-    if ((i_recarm != 0 && i_recmon != 0) || (tr_auto_mode > 1 && tr_auto_mode < 6))
-    {
-        rt.pendingInputTracks.push_back(tr);
-    }
-    else
-    {
-        const char* trackName = (const char*)GetSetMediaTrackInfo(tr, "P_NAME", NULL);
-        if (trackName && std::string(trackName).find("Llm") != std::string::npos)
-            rt.pendingInputTracks.push_back(tr);
-    }
-
-    auto fx_count = TrackFX_GetCount(tr);
-    if (trackIndex == num_tracks && include_monitoring_fx)
-        fx_count += TrackFX_GetRecCount(tr);
-
-    for (int j = 0; j < fx_count; j++)
-    {
-        auto idx = j;
-        if (trackIndex == num_tracks && include_monitoring_fx && idx >= TrackFX_GetCount(tr))
-            idx = idx - TrackFX_GetCount(tr) + 0x1000000;
-
-        auto* g = TrackFX_GetFXGUID(tr, idx);
-        rt.pendingFxMap[g] = TrackFx(g, tr, idx);
-
-        TrackFX_GetFXName(tr, idx, buf, BUFSIZ);
-        std::string str = buf;
-        for (auto&& safeName : safed_fx_names)
-            if (str.find(safeName) != std::string::npos)
-                rt.pendingFxMap[g].setSafe(true);
-
-        if (!no_renaming)
-        {
-            size_t pos = str.find(prefix_string);
-            if (pos != std::string::npos)
-                rt.pendingOrphans.insert(&rt.pendingFxMap[g]);
-        }
-    }
+    // REAPER may leave the buffer untouched when it has no such value.
+    char buffer[TEXT_SIZE] = "";
+    TrackFX_GetNamedConfigParm(track, fxIndex, name, buffer, TEXT_SIZE);
+    return buffer;
 }
 
-bool processSnapshotBuildBudget(RuntimeState& rt, int trackBudget, char* buf)
+// Project state ---------------------------------------------------------------------------------
+
+static std::string LoadText(ReaProject* project, const char* key)
 {
-    int scanned = 0;
-    while (rt.trackCursor < rt.totalTracksWithMaster && scanned < trackBudget)
-    {
-        appendTrackToPendingSnapshot(rt, rt.trackCursor, buf);
-        rt.trackCursor++;
-        scanned++;
-    }
+    char sizeText[64] = "";
+    GetProjExtState(project, STATE_SECTION, (std::string(key) + "_sz").c_str(), sizeText,
+                    sizeof(sizeText));
+    int size = (int)strtol(sizeText, nullptr, 10);
+    if (size <= 0)
+        return "";
 
-    if (rt.trackCursor >= rt.totalTracksWithMaster)
-    {
-        std::swap(network, rt.pendingNetwork);
-        std::swap(fx_map, rt.pendingFxMap);
-        std::swap(inputTracks, rt.pendingInputTracks);
-        std::swap(outputTracks, rt.pendingOutputTracks);
-        std::swap(rt.orphanCandidates, rt.pendingOrphans);
-        rt.snapshotReady = true;
-        rt.snapshotVersion = rt.buildVersion;
-        rt.phase = RuntimePhase::Analyze;
-        return true;
-    }
+    std::vector<char> buffer(size + 1, '\0');
+    GetProjExtState(project, STATE_SECTION, key, buffer.data(), (int)buffer.size());
+    return buffer.data();
+}
 
+static void SaveText(ReaProject* project, const char* key, const std::string& text)
+{
+    SetProjExtState(project, STATE_SECTION, key, text.c_str());
+    SetProjExtState(project, STATE_SECTION, (std::string(key) + "_sz").c_str(),
+                    std::to_string(text.size()).c_str());
+}
+
+static bool HasParameterChange(const std::string& fxName)
+{
+    for (const ParameterChange& change : parameterChanges)
+        if (fxName.find(change.fxName) != std::string::npos)
+            return true;
     return false;
 }
 
-void loadPreviousState(std::unordered_set<TrackFx*>& state, std::string& stateBuffer, char* buf)
+// Format: "guid,safe,parameterChanged;...". Safe is 2 when it was saved while ReaLlm was off.
+static void LoadFxState(Project* project)
 {
-    GetProjExtState(0, "ak5k", "reallm_sz", buf, BUFSIZ);
-    const auto stateSize = buf[0] != '\0' ? std::stoi(buf) : 0;
-    if (stateSize <= 0)
+    std::unordered_map<std::string, std::vector<std::string>> entries;
+    for (const std::string& entry : Split(LoadText(project->handle, "reallm"), ';'))
     {
-        state.clear();
-        stateBuffer.clear();
-        return;
+        std::vector<std::string> fields = Split(entry, ',');
+        if (fields.size() == 3)
+            entries[fields[0]] = fields;
     }
+    if (entries.empty())
+        return;
 
-    if (stateSize != (int)stateBuffer.size())
-        stateBuffer.resize(stateSize);
+    for (Fx& fx : project->fxs)
+    {
+        auto entry = entries.find(fx.guid);
+        if (entry == entries.end())
+            continue;
 
-    GetProjExtState(0, "ak5k", "reallm", &stateBuffer[0], stateSize);
-    state = deserializeFxSet(stateBuffer);
+        std::string safe = entry->second[1];
+        bool parameterChanged = entry->second[2] == "1";
+        if (safe == "2" && !fx.enabled)
+            continue; // the user disabled it while ReaLlm was off
+        if (parameterChanged && !HasParameterChange(fx.name))
+            continue; // the parameter change has been cleared
+        fx.controlled = true;
+        fx.parameterChanged = parameterChanged;
+        fx.safe = safe != "0" || (fx.enabled && !parameterChanged);
+    }
 }
 
-void buildAnalysisPlan(RuntimeState& rt, char* buf)
+static void SaveFxState(Project* project, bool monitoring)
 {
-    if (!rt.snapshotReady)
+    std::string text;
+    for (const Fx& fx : project->fxs)
+    {
+        if (!fx.controlled || (!monitoring && !fx.enabled))
+            continue;
+        if (!text.empty())
+            text += ';';
+        std::string safe = fx.safe ? "1" : "0";
+        if (!monitoring)
+            safe = "2";
+        text += fx.guid + "," + safe + "," + (fx.parameterChanged ? "1" : "0");
+    }
+    SaveText(project->handle, "reallm", text);
+}
+
+// Reading a project -----------------------------------------------------------------------------
+
+static void ReadSends(MediaTrack* track, Project* project)
+{
+    for (int i = 0; i < GetTrackNumSends(track, 0); i++)
+    {
+        if (GetTrackSendInfo_Value(track, 0, i, "B_MUTE") != 0)
+            continue;
+        // REAPER returns the pointer as a number.
+        UINT_PTR destination = (UINT_PTR)GetTrackSendInfo_Value(track, 0, i, "P_DESTTRACK");
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        project->network.addLink(track, (MediaTrack*)destination);
+    }
+
+    MediaTrack* master = GetMasterTrack(project->handle);
+    if (track == master || !*(bool*)GetSetMediaTrackInfo(track, "B_MAINSEND", nullptr))
+        return;
+    MediaTrack* parent = (MediaTrack*)GetSetMediaTrackInfo(track, "P_PARTRACK", nullptr);
+    project->network.addLink(track, parent ? parent : master);
+}
+
+static bool IsInput(MediaTrack* track)
+{
+    int isArmed = *(int*)GetSetMediaTrackInfo(track, "I_RECARM", nullptr);
+    int monitorMode = *(int*)GetSetMediaTrackInfo(track, "I_RECMON", nullptr);
+    if (isArmed != 0 && monitorMode != 0)
+        return true;
+
+    // Touch, write, latch, and latch preview.
+    int automationMode = GetTrackAutomationMode(track);
+    if (automationMode > 1 && automationMode < 6)
+        return true;
+
+    const char* trackName = (const char*)GetSetMediaTrackInfo(track, "P_NAME", nullptr);
+    return trackName && strstr(trackName, "Llm");
+}
+
+static void ReadFx(MediaTrack* track, int index, Project* project)
+{
+    Fx fx;
+    fx.track = track;
+    fx.index = index;
+
+    char buffer[TEXT_SIZE] = "";
+    guidToString(TrackFX_GetFXGUID(track, index), buffer);
+    fx.guid = buffer;
+    buffer[0] = '\0';
+    TrackFX_GetFXName(track, index, buffer, TEXT_SIZE);
+    fx.name = buffer;
+
+    fx.latency = (int)strtol(GetFxConfig(track, index, "pdc").c_str(), nullptr, 10);
+    fx.enabled = TrackFX_GetEnabled(track, index);
+    for (const std::string& safeName : safeFxNames)
+        if (fx.name.find(safeName) != std::string::npos)
+            fx.safeByName = true;
+    project->fxs.push_back(fx);
+}
+
+static void ReadTrack(MediaTrack* mediaTrack, Project* project)
+{
+    Track track;
+    track.track = mediaTrack;
+    track.firstFx = (int)project->fxs.size();
+    for (int i = 0; i < TrackFX_GetCount(mediaTrack); i++)
+        ReadFx(mediaTrack, i, project);
+    if (mediaTrack == GetMasterTrack(project->handle))
+        for (int i = 0; i < TrackFX_GetRecCount(mediaTrack); i++)
+            ReadFx(mediaTrack, i + MONITORING_FX_OFFSET, project);
+    track.fxCount = (int)project->fxs.size() - track.firstFx;
+
+    project->trackIndices[mediaTrack] = (int)project->tracks.size();
+    project->tracks.push_back(track);
+
+    ReadSends(mediaTrack, project);
+    if (IsInput(mediaTrack))
+        project->inputs.push_back(mediaTrack);
+    if (GetTrackNumSends(mediaTrack, 1) > 0)
+        project->outputs.push_back(mediaTrack);
+}
+
+static Project ReadProject(ReaProject* handle)
+{
+    Project project;
+    project.handle = handle;
+    for (int i = 0; i < CountTracks(handle); i++)
+        ReadTrack(GetTrack(handle, i), &project);
+    ReadTrack(GetMasterTrack(handle), &project);
+    LoadFxState(&project);
+    return project;
+}
+
+static ReaProject* GetCurrentProject()
+{
+    return EnumProjects(-1, nullptr, 0);
+}
+
+static void FindPaths(Project* project)
+{
+    for (MediaTrack* input : project->inputs)
+        for (MediaTrack* output : project->outputs)
+            project->network.findPaths(input, output, &project->paths);
+}
+
+// Latency ---------------------------------------------------------------------------------------
+
+// Largest power of two that fits in the audio device latency, or 0 without a device.
+static int GetBlockSize()
+{
+    int input = 0;
+    int output = 0;
+    GetInputOutputLatency(&input, &output);
+    int latency = std::max(input, output);
+    if (latency <= 0)
+        return 0;
+    int size = 1;
+    while (size <= latency / 2)
+        size *= 2;
+    return size;
+}
+
+static int RoundUpToBlock(int samples, int blockSize)
+{
+    return (samples + blockSize - 1) / blockSize * blockSize;
+}
+
+static std::string GetChainPdcMode(MediaTrack* track)
+{
+    if (reaperVersion < 6.20)
+        return CHAIN_PDC_CLASSIC;
+    std::string mode;
+    if (reaperVersion >= 7.06)
+        mode = GetFxConfig(track, 0, "chain_pdc_mode");
+    return mode.empty() ? CHAIN_PDC_DEFAULT : mode;
+}
+
+// Returns the latency of the path up to and including this track.
+static int MarkFxOverLimit(Track* track, int pathLatency, int blockSize, Project* project)
+{
+    int limit = (int)(blockSize * pdcFactor);
+    std::string mode = keepPdc ? GetChainPdcMode(track->track) : CHAIN_PDC_IGNORE;
+    int chainLatency = 0;
+
+    for (int i = track->firstFx; i < track->firstFx + track->fxCount; i++)
+    {
+        Fx& fx = project->fxs[i];
+        if (fx.index >= MONITORING_FX_OFFSET && !includeMonitoringFx)
+            continue;
+        if (fx.controlled && fx.safe && !fx.enabled)
+            fx.safe = false; // the user disabled it again
+        if (fx.overLimit || (!fx.controlled && !fx.enabled))
+            continue;
+
+        // The original latency is unknown while a parameter change is active, and for plugins that
+        // report none while bypassed. Keep those disabled for as long as they are monitored.
+        bool isSafe = fx.safe || fx.safeByName;
+        if (fx.controlled && !isSafe && (fx.parameterChanged || fx.latency == 0))
+        {
+            fx.overLimit = true;
+            continue;
+        }
+
+        int newChainLatency = chainLatency + fx.latency;
+        if (mode == CHAIN_PDC_CLASSIC)
+            newChainLatency = chainLatency + RoundUpToBlock(fx.latency, blockSize);
+        int addedLatency = newChainLatency;
+        if (mode != CHAIN_PDC_IGNORE)
+            addedLatency = RoundUpToBlock(newChainLatency, blockSize);
+
+        if (fx.latency > 0 && !isSafe && pathLatency + addedLatency > limit)
+            fx.overLimit = true;
+        else
+            chainLatency = newChainLatency;
+    }
+
+    if (mode != CHAIN_PDC_IGNORE)
+        chainLatency = RoundUpToBlock(chainLatency, blockSize);
+    return pathLatency + chainLatency;
+}
+
+// Monitored tracks ignore PDC unless keepPdc is set. The modes that this replaced are saved in the
+// project as "track guid,mode;...".
+static void UpdateChainPdcModes(Project* project)
+{
+    if (reaperVersion < 6.72)
         return;
 
-    loadPreviousState(fx_set_prev, rt.stateBuffer, buf);
-
-    std::vector<MediaTrack*> analysisInputs = inputTracks;
-    if (shutdown)
-        analysisInputs.clear();
-
-    rt.paths = findAllPaths(network, analysisInputs, outputTracks);
-
-    static std::unordered_set<MediaTrack*> tracks_prev;
-    if (!keep_pdc && reaperVersion >= 6.72)
+    std::unordered_map<std::string, std::string> savedModes;
+    for (const std::string& entry : Split(LoadText(project->handle, "reallm_pdc_modes"), ';'))
     {
-        static std::unordered_set<MediaTrack*> tracks;
-        tracks.clear();
-
-        for (auto&& path : rt.paths)
-            for (auto&& tr : path)
-                tracks.insert(tr);
-
-        for (auto&& tr : tracks)
-            if (tracks_prev.find(tr) == tracks_prev.end())
-                TrackFX_SetNamedConfigParm(tr, 0, "chain_pdc_mode", "2");
-
-        for (auto&& tr : tracks_prev)
-            if (tracks.find(tr) == tracks.end())
-                TrackFX_SetNamedConfigParm(tr, 0, "chain_pdc_mode", "1");
-
-        tracks_prev = tracks;
+        std::vector<std::string> fields = Split(entry, ',');
+        if (fields.size() == 2)
+            savedModes[fields[0]] = fields[1];
     }
 
-    rt.desiredDisableSet.clear();
-    for (auto&& path : rt.paths)
+    std::string text;
+    for (const Track& track : project->tracks)
     {
-        int accumulating_pdc = 0;
-        for (auto&& tr : path)
-            accumulating_pdc = CalculateTrackPdc(tr, accumulating_pdc, rt.desiredDisableSet);
-    }
+        if (TrackFX_GetCount(track.track) == 0)
+            continue; // the mode belongs to the fx chain
 
-    resetPlanQueues(rt);
-    rt.desiredFinalSet.clear();
-
-    for (auto&& fx : rt.desiredDisableSet)
-    {
-        rt.desiredFinalSet.insert(fx);
-        if (fx_set_prev.find(fx) == fx_set_prev.end() && !fx->getSafe())
-            rt.disableQueue.push_back(fx);
-    }
-
-    for (auto&& fx : fx_set_prev)
-    {
-        if (rt.desiredDisableSet.find(fx) == rt.desiredDisableSet.end())
+        std::string id = "master";
+        if (track.track != GetMasterTrack(project->handle))
         {
-            if ((!fx->getEnabled() || fx->getParameterChange()) && !fx->getSafe())
-                rt.enableQueue.push_back(fx);
-            if (fx->getSafe())
-                rt.desiredFinalSet.insert(fx);
+            char buffer[TEXT_SIZE] = "";
+            guidToString((GUID*)GetSetMediaTrackInfo(track.track, "GUID", nullptr), buffer);
+            id = buffer;
+        }
+
+        auto saved = savedModes.find(id);
+        bool isSaved = saved != savedModes.end();
+        std::string mode = GetChainPdcMode(track.track);
+        // REAPER before 7.06 cannot report the mode, but a saved one means that it was replaced.
+        bool isIgnored = mode == CHAIN_PDC_IGNORE || (reaperVersion < 7.06 && isSaved);
+
+        if (track.monitored && !keepPdc)
+        {
+            if (isIgnored && !isSaved)
+                continue; // the user's own setting
+            if (isIgnored)
+                mode = saved->second;
+            else
+                TrackFX_SetNamedConfigParm(track.track, 0, "chain_pdc_mode", CHAIN_PDC_IGNORE);
+            if (!text.empty())
+                text += ';';
+            text += id;
+            text += ',';
+            text += mode;
+        }
+        else if (isSaved && isIgnored)
+        {
+            TrackFX_SetNamedConfigParm(track.track, 0, "chain_pdc_mode", saved->second.c_str());
         }
     }
-
-    if (!no_renaming)
-    {
-        for (auto&& orphan : rt.orphanCandidates)
-            if (rt.desiredFinalSet.find(orphan) == rt.desiredFinalSet.end())
-                rt.orphanEnableQueue.push_back(orphan);
-    }
-
-    rt.phase = RuntimePhase::Apply;
+    SaveText(project->handle, "reallm_pdc_modes", text);
 }
 
-void applyQueuedChanges(RuntimeState& rt, int budget)
+// Disabling and restoring fx --------------------------------------------------------------------
+
+static void AddPrefix(Fx* fx)
 {
-    if (budget <= 0)
+    std::string name = GetFxConfig(fx->track, fx->index, "renamed_name");
+    if (name.empty())
+        name = GetFxConfig(fx->track, fx->index, "fx_name");
+    if (!StartsWith(name, DISABLED_PREFIX))
+        TrackFX_SetNamedConfigParm(fx->track, fx->index, "renamed_name",
+                                   (DISABLED_PREFIX + name).c_str());
+}
+
+static void RemovePrefix(Fx* fx)
+{
+    std::string name = GetFxConfig(fx->track, fx->index, "renamed_name");
+    if (!StartsWith(name, DISABLED_PREFIX))
+        return;
+    name.erase(0, strlen(DISABLED_PREFIX));
+    if (name == GetFxConfig(fx->track, fx->index, "fx_name"))
+        name.clear();
+    TrackFX_SetNamedConfigParm(fx->track, fx->index, "renamed_name", name.c_str());
+}
+
+static bool ApplyParameterChanges(Fx* fx, bool disable)
+{
+    bool isApplied = false;
+    for (const ParameterChange& change : parameterChanges)
+    {
+        if (fx->name.find(change.fxName) == std::string::npos)
+            continue;
+        TrackFX_SetParamNormalized(fx->track, fx->index, change.parameterIndex,
+                                   disable ? change.val1 : change.val2);
+        isApplied = true;
+    }
+    return isApplied;
+}
+
+static void DisableFx(Fx* fx)
+{
+    fx->controlled = true;
+    fx->parameterChanged = ApplyParameterChanges(fx, true);
+    if (!fx->parameterChanged)
+        TrackFX_SetEnabled(fx->track, fx->index, false);
+    if (!skipRenaming)
+        AddPrefix(fx);
+}
+
+static void RestoreFx(Fx* fx)
+{
+    if (fx->parameterChanged)
+        ApplyParameterChanges(fx, false);
+    else
+        TrackFX_SetEnabled(fx->track, fx->index, true);
+    fx->controlled = false;
+    RemovePrefix(fx);
+}
+
+static void ApplyFxChanges(Project* project, bool monitoring)
+{
+    std::vector<Fx*> toDisable;
+    std::vector<Fx*> toRestore;
+    std::vector<Fx*> toRename;
+    for (Fx& fx : project->fxs)
+    {
+        // Copies of disabled fx have the prefix, but are not in the saved state.
+        bool isOrphan = !fx.controlled && StartsWith(fx.name, DISABLED_PREFIX);
+        if (fx.overLimit && !fx.controlled)
+            toDisable.push_back(&fx);
+        else if (isOrphan || (fx.controlled && !fx.safe && !fx.overLimit))
+            toRestore.push_back(&fx);
+        else if (!monitoring && fx.controlled && StartsWith(fx.name, DISABLED_PREFIX))
+            toRename.push_back(&fx);
+    }
+    if (toDisable.empty() && toRestore.empty() && toRename.empty())
         return;
 
-    const size_t pendingDisable = rt.disableQueue.size() - rt.disableCursor;
-    const size_t pendingEnable = rt.enableQueue.size() - rt.enableCursor;
-    const size_t pendingOrphan = rt.orphanEnableQueue.size() - rt.orphanCursor;
-    const size_t pendingTotal = pendingDisable + pendingEnable + pendingOrphan;
-    if (pendingTotal == 0)
-    {
-        closeApplyUndoIfOpen(rt);
-        rt.phase = RuntimePhase::Persist;
+    Undo_BeginBlock2(project->handle);
+    PreventUIRefresh(1);
+    int automationOverride = GetGlobalAutomationOverride();
+    SetGlobalAutomationOverride(AUTOMATION_OVERRIDE_BYPASS);
+    for (Fx* fx : toDisable)
+        DisableFx(fx);
+    for (Fx* fx : toRestore)
+        RestoreFx(fx);
+    for (Fx* fx : toRename)
+        RemovePrefix(fx);
+    SetGlobalAutomationOverride(automationOverride);
+    PreventUIRefresh(-1);
+    Undo_EndBlock2(project->handle, "ReaLlm", UNDO_STATE_FX);
+}
+
+static void RunCycle()
+{
+    if (!Audio_IsRunning())
         return;
-    }
+    int blockSize = GetBlockSize();
+    if (blockSize == 0)
+        return;
+    if (reaperVersion < 6.72)
+        keepPdc = true; // these versions cannot ignore PDC
 
-    int remaining = std::min<int>(budget, static_cast<int>(pendingTotal));
-    int applied = 0;
-
-    if (!rt.applyUndoOpen)
+    double startTime = time_precise();
+    Project project = ReadProject(GetCurrentProject());
+    FindPaths(&project);
+    for (const std::vector<MediaTrack*>& path : project.paths)
     {
-        Undo_BeginBlock();
-        rt.applyAutomationOverride = GetGlobalAutomationOverride();
-        SetGlobalAutomationOverride(6);
-        rt.applyUndoOpen = true;
+        int latency = 0;
+        for (MediaTrack* mediaTrack : path)
+        {
+            Track& track = project.tracks[project.trackIndices[mediaTrack]];
+            track.monitored = true;
+            latency = MarkFxOverLimit(&track, latency, blockSize, &project);
+        }
     }
+    UpdateChainPdcModes(&project);
+    ApplyFxChanges(&project, true);
+    SaveFxState(&project, true);
 
-    PreventUIRefresh(remaining * 2);
-
-    while (remaining > 0 && rt.disableCursor < rt.disableQueue.size())
-    {
-        rt.disableQueue[rt.disableCursor]->disable();
-        rt.disableCursor++;
-        remaining--;
-        applied++;
-    }
-
-    while (remaining > 0 && rt.enableCursor < rt.enableQueue.size())
-    {
-        rt.enableQueue[rt.enableCursor]->enable();
-        rt.enableCursor++;
-        remaining--;
-        applied++;
-    }
-
-    while (remaining > 0 && rt.orphanCursor < rt.orphanEnableQueue.size())
-    {
-        rt.orphanEnableQueue[rt.orphanCursor]->enable();
-        rt.orphanCursor++;
-        remaining--;
-        applied++;
-    }
-
-    PreventUIRefresh(-(applied * 2));
-
-    if (rt.disableCursor == rt.disableQueue.size() && rt.enableCursor == rt.enableQueue.size() &&
-        rt.orphanCursor == rt.orphanEnableQueue.size())
-    {
-        closeApplyUndoIfOpen(rt);
-        rt.phase = RuntimePhase::Persist;
-    }
+    if (time_precise() - startTime > 1)
+        skipRenaming = true;
 }
 
-void persistDesiredState(RuntimeState& rt)
+// Needs no audio device, since the user can turn ReaLlm off while audio is stopped.
+static void RestoreAllProjects()
 {
-    fx_set_prev = rt.desiredFinalSet;
-    rt.stateBuffer = serializeFxSet(fx_set_prev);
-    SetProjExtState(0, "ak5k", "reallm", rt.stateBuffer.c_str());
-    SetProjExtState(0, "ak5k", "reallm_sz", std::to_string(rt.stateBuffer.size()).c_str());
-    rt.phase = RuntimePhase::Idle;
+    for (int i = 0; ReaProject* handle = EnumProjects(i, nullptr, 0); i++)
+    {
+        Project project = ReadProject(handle);
+        UpdateChainPdcModes(&project);
+        ApplyFxChanges(&project, false);
+        SaveFxState(&project, false);
+    }
+    skipRenaming = false;
 }
 
-void rebuildSnapshotAndEnableAllForShutdown(RuntimeState& rt, char* buf)
+static void OnTimer()
 {
-    closeApplyUndoIfOpen(rt);
-
-    rt.pendingNetwork.clear();
-    rt.pendingFxMap.clear();
-    rt.pendingInputTracks.clear();
-    rt.pendingOutputTracks.clear();
-    rt.pendingOrphans.clear();
-
-    rt.totalTracksWithMaster = GetNumTracks() + 1;
-    for (int i = 0; i < rt.totalTracksWithMaster; i++)
-        appendTrackToPendingSnapshot(rt, i, buf);
-
-    std::swap(network, rt.pendingNetwork);
-    std::swap(fx_map, rt.pendingFxMap);
-    std::swap(inputTracks, rt.pendingInputTracks);
-    std::swap(outputTracks, rt.pendingOutputTracks);
-
-    loadPreviousState(fx_set_prev, rt.stateBuffer, buf);
-
-    std::vector<TrackFx*> orphanCleanupQueue;
-    if (!no_renaming)
-    {
-        orphanCleanupQueue.reserve(rt.pendingOrphans.size());
-        for (auto&& orphan : rt.pendingOrphans)
-            if (fx_set_prev.find(orphan) == fx_set_prev.end())
-                orphanCleanupQueue.push_back(orphan);
-    }
-
-    if (!fx_set_prev.empty() || !orphanCleanupQueue.empty())
-    {
-        Undo_BeginBlock();
-        const int automation_temp_override = GetGlobalAutomationOverride();
-        SetGlobalAutomationOverride(6);
-        PreventUIRefresh((int)(fx_set_prev.size() + orphanCleanupQueue.size()) * 2);
-        for (auto&& fx : fx_set_prev)
-            if (!fx->getSafe() && (!fx->getEnabled() || fx->getParameterChange()))
-                fx->enable();
-        for (auto&& orphan : orphanCleanupQueue)
-            orphan->enable();
-        PreventUIRefresh(-((int)(fx_set_prev.size() + orphanCleanupQueue.size()) * 2));
-        SetGlobalAutomationOverride(automation_temp_override);
-        Undo_EndBlock("ReaLlm", UNDO_STATE_FX);
-    }
-
-    fx_set_prev.clear();
-    SetProjExtState(0, "ak5k", "reallm", "");
-    SetProjExtState(0, "ak5k", "reallm_sz", "0");
-
-    shutdown = false;
-    no_renaming = false;
-    rt.phase = RuntimePhase::Idle;
-    rt.snapshotReady = true;
-    rt.ticksSinceBuild = 0;
-    rt.applyAutomationOverride = 0;
-    rt.applyUndoOpen = false;
-    resetPlanQueues(rt);
+    static int ticks = 0;
+    ticks++;
+    if (ticks % TICKS_PER_CYCLE == 0)
+        RunCycle();
 }
 
-auto ToggleActionCallback(int command) -> int
+static int OnToggleActionState(int command)
 {
-    if (command != command_id)
+    if (command != commandId)
         return -1;
-    if (toggle_action_state)
-        return 1;
-    return 0;
+    return isOn ? 1 : 0;
 }
 
-auto OnAction(KbdSectionInfo* sec, int command, int val, int valhw, int relmode, HWND hwnd) -> bool
+static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int /*valhw*/,
+                     int /*relmode*/, HWND /*hwnd*/)
 {
-    // treat unused variables 'pedantically'
-    (void)sec;
-    (void)val;
-    (void)valhw;
-    (void)relmode;
-    (void)hwnd;
-
-    // check command
-    if (command != command_id)
+    if (command != commandId)
         return false;
 
-    toggle_action_state = !toggle_action_state;
-
-    if (toggle_action_state) // if toggle_action_state == true
+    isOn = !isOn;
+    if (isOn)
     {
-        // "reaper.defer(main)"
-        plugin_register("timer", (void*)main);
+        plugin_register("timer", (void*)OnTimer);
     }
     else
     {
-        // "reaper.atexit(shutdown)"
-        plugin_register("-timer", (void*)main);
-        shutdown = true;
-        main();
-        // shutdown stuff
+        plugin_register("-timer", (void*)OnTimer);
+        RestoreAllProjects();
     }
     return true;
 }
 
-} // namespace reallm
+// ReaScript API ---------------------------------------------------------------------------------
 
-namespace reallm
-{
-
-std::vector<MediaTrack*> GetAllTrackSendDestinations(MediaTrack* sourceTrack)
-{
-    std::vector<MediaTrack*> destinationTracks;
-    int numSends = GetTrackNumSends(sourceTrack, 0);
-
-    for (int j = 0; j < numSends; j++)
-    {
-        MediaTrack* destinationTrack{nullptr};
-        destinationTrack =
-            // NOLINTNEXTLINE
-            (MediaTrack*)(UINT_PTR)GetTrackSendInfo_Value(sourceTrack, 0, j, "P_DESTTRACK");
-        bool isSendMuted = (bool)GetTrackSendInfo_Value(sourceTrack, 0, j, "B_MUTE");
-        if (!isSendMuted)
-            destinationTracks.push_back(destinationTrack);
-    }
-
-    // Check if the track has a parent track
-    MediaTrack* parentTrack = (MediaTrack*)GetSetMediaTrackInfo(sourceTrack, "P_PARTRACK", NULL);
-    if (parentTrack != NULL)
-    {
-        // Check if the parent send is active
-        if (*(bool*)GetSetMediaTrackInfo(sourceTrack, "B_MAINSEND", NULL))
-            destinationTracks.push_back(parentTrack);
-    }
-    else
-    {
-        // If the track has no parent, check if it has an active master send
-        if (*(bool*)GetSetMediaTrackInfo(sourceTrack, "B_MAINSEND", NULL))
-        {
-            // Get the master track
-            MediaTrack* masterTrack = GetMasterTrack(NULL);
-            destinationTracks.push_back(masterTrack);
-        }
-    }
-
-    return destinationTracks;
-}
-
-void dfs(Network<MediaTrack*>& network, MediaTrack* currentTrack, MediaTrack* targetTrack,
-         std::vector<MediaTrack*>& visited, std::vector<MediaTrack*>& path,
-         std::vector<std::vector<MediaTrack*>>& allPaths)
-{
-    visited.push_back(currentTrack);
-    path.push_back(currentTrack);
-
-    if (currentTrack == targetTrack)
-    {
-        allPaths.push_back(path);
-    }
-    else
-    {
-        for (auto&& nextTrack : network.getNodes()[currentTrack])
-            if (std::find(visited.begin(), visited.end(), nextTrack) == visited.end())
-                dfs(network, nextTrack, targetTrack, visited, path, allPaths);
-    }
-
-    path.pop_back();
-    visited.pop_back();
-}
-
-std::vector<std::vector<MediaTrack*>> findAllPaths(Network<MediaTrack*>& network,
-                                                   std::vector<MediaTrack*>& inputTracks,
-                                                   std::vector<MediaTrack*>& outputTracks)
-{
-    std::vector<std::vector<MediaTrack*>> allPaths;
-
-    for (auto&& inputTrack : inputTracks)
-    {
-        for (auto&& outputTrack : outputTracks)
-        {
-            std::vector<MediaTrack*> visited;
-            std::vector<MediaTrack*> path;
-            dfs(network, inputTrack, outputTrack, visited, path, allPaths);
-        }
-    }
-
-    return allPaths;
-}
-
-// NOLINTNEXTLINE
-int CalculateTrackPdc(MediaTrack* tr, int initial_pdc, std::unordered_set<TrackFx*>& fx_set)
-{
-    auto pdc_mode = 0;
-    char buf[BUFSIZ];
-    int pdc = initial_pdc;
-    int tr_pdc = 0;
-    auto fx_count = TrackFX_GetCount(tr);
-    if (reaperVersion >= 6.20)
-        pdc_mode = 1;
-    if (reaperVersion >= 7.06)
-    {
-        TrackFX_GetNamedConfigParm(tr, 0, "chain_pdc_mode", buf, BUFSIZ);
-        pdc_mode = buf[0] != '\0' ? std::stoi(buf) : 0;
-    }
-
-    if (include_monitoring_fx && tr == GetMasterTrack(NULL))
-        fx_count = fx_count + TrackFX_GetRecCount(tr);
-    for (int j = 0; j < fx_count; j++)
-    {
-        auto i = j;
-        if (tr == GetMasterTrack(0) && include_monitoring_fx && i >= TrackFX_GetCount(tr))
-            i = i - TrackFX_GetCount(tr) + 0x1000000;
-        auto* g = TrackFX_GetFXGUID(tr, i);
-        auto fx_pdc = fx_map[g].getPdc();
-        auto flicker{false};
-        if (fx_set_prev.find(&fx_map[g]) != fx_set_prev.end() && fx_pdc == 0 &&
-            !TrackFX_GetEnabled(tr, i))
-        {
-            fx_set.insert(&fx_map[g]);
-            flicker = true;
-        }
-        if (fx_set_prev.find(&fx_map[g]) == fx_set_prev.end() && !TrackFX_GetEnabled(tr, i))
-            fx_pdc = 0;
-        if (!flicker && fx_pdc == 0)
-            continue;
-        if (fx_set_prev.find(&fx_map[g]) != fx_set_prev.end() && fx_map[g].getSafe() &&
-            !TrackFX_GetEnabled(tr, i))
-        {
-            fx_map[g].setSafe(false);
-        }
-        else if (fx_set_prev.find(&fx_map[g]) != fx_set_prev.end() && !fx_map[g].getSafe() &&
-                 TrackFX_GetEnabled(tr, i) && !fx_map[g].getParameterChange())
-        {
-            fx_map[g].setSafe(true);
-            // fx_set_prev.erase(&fx_map[g]);
-        }
-
-        // classic pdc
-        if (pdc_mode == 0 && keep_pdc)
-        {
-            fx_pdc = fx_pdc % bsize == 0 ? fx_pdc : ((fx_pdc / bsize) + 1) * bsize;
-            if (pdc + fx_pdc > pdc_limit && !fx_map[g].getSafe())
-                fx_set.insert(&fx_map[g]);
-            else
-                pdc += fx_pdc;
-        }
-
-        // chain pdc
-        if (pdc_mode == 1 && keep_pdc)
-        {
-            tr_pdc += fx_pdc;
-            auto temp = tr_pdc % bsize == 0 ? tr_pdc : ((tr_pdc / bsize) + 1) * bsize;
-            if (pdc + temp > pdc_limit && !fx_map[g].getSafe())
-            {
-                tr_pdc -= fx_pdc;
-                fx_set.insert(&fx_map[g]);
-            }
-        }
-
-        // no pdc
-        if (pdc_mode == 2 || (!keep_pdc && pdc_mode == 1 && reaperVersion >= 6.72))
-        {
-            pdc += fx_pdc;
-            if (pdc > pdc_limit && !fx_map[g].getSafe())
-            {
-                pdc -= fx_pdc;
-                fx_set.insert(&fx_map[g]);
-            }
-        }
-    }
-    if (pdc_mode == 1)
-    {
-        auto temp = tr_pdc % bsize == 0 ? tr_pdc : ((tr_pdc / bsize) + 1) * bsize;
-        pdc += temp;
-    }
-
-    return pdc;
-}
-
-std::string serializeFxSet(std::unordered_set<TrackFx*>& fx_to_disable)
-{
-    std::string result;
-
-    for (auto&& fx : fx_to_disable)
-    {
-        if (fx->getGuid() == nullptr)
-            continue;
-        // Convert each TrackFx to a string
-        std::string fx_string = fx->getGuidString() + ",";
-        if (fx->getSafe())
-            fx_string += "1";
-        else
-            fx_string += "0";
-        fx_string += ",";
-        if (fx->getParameterChange())
-            fx_string += "1";
-        else
-            fx_string += "0";
-        // Add the TrackFx string to the result
-        if (!result.empty())
-            result += ";";
-        result += fx_string;
-    }
-
-    return result;
-}
-
-std::unordered_set<TrackFx*> deserializeFxSet(const std::string& serialized)
-{
-    std::unordered_set<TrackFx*> result;
-    std::istringstream ss(serialized);
-    std::string token;
-
-    while (std::getline(ss, token, ';'))
-    {
-        std::istringstream tokenStream(token);
-        std::string guidString;
-        std::string safeString;
-        std::string paramChangeString;
-
-        std::getline(tokenStream, guidString, ',');
-        std::getline(tokenStream, safeString, ',');
-        std::getline(tokenStream, paramChangeString, ',');
-        GUID* g{nullptr};
-        for (auto&& i : fx_map)
-        {
-            if (i.second.getGuidString() == guidString)
-            {
-                g = i.second.getGuid();
-                fx_map[g].setSafe(safeString == "1");
-                fx_map[g].setParameterChange(paramChangeString == "1");
-                result.insert(&fx_map[g]);
-                break;
-            }
-        }
-    }
-
-    return result;
-}
-
-const char* defstring_Do =
+static const char* defstring_Do =
     "void\0\0\0"
     "Do. Call this function to run one ReaLlm cycle. Use this function to run "
     "ReaLlm on arbitrary time intervals e.g. from a deferred script.";
 
-// NOLINTNEXTLINE
-void main()
+static void Do()
 {
-    if (!Audio_IsRunning())
-        return;
-
-    auto start_time = time_precise();
-
-    char buf[BUFSIZ];
-    int input = 0;
-    int output = 0;
-    GetInputOutputLatency(&input, &output);
-    bsize = largestPowerOfTwo(max(input, output));
-    if (bsize == 0)
-        return;
-    pdc_limit = (int)(bsize * abs(pdc_factor));
-
-    if (reaperVersion < 6.20)
-        keep_pdc = true;
-
-    if (shutdown)
-    {
-        rebuildSnapshotAndEnableAllForShutdown(runtime, buf);
-        return;
-    }
-
-    runtime.ticksSinceBuild++;
-
-    if (runtime.phase == RuntimePhase::Idle)
-    {
-        if (!runtime.snapshotReady || runtime.ticksSinceBuild >= kBuildRefreshIntervalTicks)
-            beginSnapshotBuild(runtime);
-    }
-
-    if (runtime.phase == RuntimePhase::BuildSnapshot)
-        processSnapshotBuildBudget(runtime, kTrackScanBudgetPerTick, buf);
-
-    if (runtime.phase == RuntimePhase::Analyze)
-        buildAnalysisPlan(runtime, buf);
-
-    if (runtime.phase == RuntimePhase::Apply)
-        applyQueuedChanges(runtime, kFxApplyBudgetPerTick);
-
-    if (runtime.phase == RuntimePhase::Persist)
-        persistDesiredState(runtime);
-
-    auto end_time = time_precise();
-    auto time_diff = end_time - start_time;
-    if (time_diff > 1)
-        no_renaming = true;
+    RunCycle();
 }
 
-const char* defstring_SetPdcLimit =
+static const char* defstring_SetPdcLimit =
     "void\0double\0pdc_factor\0Set pdc limit as factor of audio buffer size.";
 
-void SetPdcLimit(double limit)
+static void SetPdcLimit(double limit)
 {
-    pdc_factor = abs(limit);
+    pdcFactor = std::abs(limit);
 }
 
-const char* defstring_SetMonitoringFX =
+static const char* defstring_SetMonitoringFX =
     "void\0bool\0enable\0Set to include MonitoringFX. In REAPER land this "
     "means "
     "the fx on the master track record fx chain. Indexed as fx# + 0x1000000, "
     "0-based.";
 
-void SetMonitoringFX(bool enable)
+static void SetMonitoringFX(bool enable)
 {
-    include_monitoring_fx = enable;
+    includeMonitoringFx = enable;
 }
 
-const char* defstring_SetClearSafe = "void\0bool\0clear_manually_safed_fx\0"
-                                     "Set clear safe. Set clear_manually_safed_"
-                                     "fx = true to clear manually safed fx";
+static const char* defstring_SetClearSafe =
+    "void\0bool\0clear_manually_safed_fx\0"
+    "Set clear safe. Set clear_manually_safed_fx = true to clear manually safed fx, "
+    "or false to clear the fx names set with Llm_SetSafed.";
 
-void SetClearSafe(bool clear_manually_safed_fx)
+static void SetClearSafe(bool clearManuallySafedFx)
 {
-    if (clear_manually_safed_fx)
+    if (!clearManuallySafedFx)
     {
-        for (auto&& i : fx_map)
-            i.second.setSafe(false);
-        fx_set_prev.clear();
-        SetProjExtState(0, "ak5k", "reallm", "");
-        SetProjExtState(0, "ak5k", "reallm_sz", "1");
+        safeFxNames.clear();
+        return;
     }
-    else
-    {
-        safed_fx_names.clear();
-    }
+    Project project = ReadProject(GetCurrentProject());
+    for (Fx& fx : project.fxs)
+        if (fx.safe)
+            fx.controlled = false;
+    SaveFxState(&project, true);
 }
 
-const char* defstring_SetParameterChange =
+static const char* defstring_SetParameterChange =
     "void\0"
     "const char*,int,double,double\0"
     "fx_name,parameter_index,val1,val2\0"
@@ -1028,109 +674,85 @@ const char* defstring_SetParameterChange =
     "between values val1 and val2 for fx_name and parameter_index instead of "
     "disabling the effect. Use custom fx names to identify individual fx.";
 
-void SetParameterChange(const char* fx_name, int parameter_index, double val1, double val2)
+static void SetParameterChange(const char* fxName, int parameterIndex, double val1, double val2)
 {
-    if (val1 == val2)
+    if (parameterIndex == CLEAR_ALL_PARAMETER_CHANGES)
     {
-        auto it = parameter_changes.begin();
-        while (it != parameter_changes.end())
-            if (it->fx_name == fx_name && it->parameter_index == parameter_index)
-                it = parameter_changes.erase(it);
-            else
-                ++it;
+        parameterChanges.clear();
         return;
     }
-    if (parameter_index == -666)
-    {
-        parameter_changes.clear();
-        return;
-    }
-    parameter_changes.emplace_back(ParameterChange(fx_name, parameter_index, val1, val2));
+
+    for (int i = (int)parameterChanges.size() - 1; i >= 0; i--)
+        if (parameterChanges[i].fxName == fxName &&
+            parameterChanges[i].parameterIndex == parameterIndex)
+            parameterChanges.erase(parameterChanges.begin() + i);
+    if (val1 != val2)
+        parameterChanges.push_back(ParameterChange{fxName, parameterIndex, val1, val2});
 }
 
-const char* defstring_SetKeepPdc = "void\0bool\0enable\0Set keep pdc";
+static const char* defstring_SetKeepPdc = "void\0bool\0enable\0Set keep pdc";
 
-void SetKeepPdc(bool enable)
+static void SetKeepPdc(bool enable)
 {
-    keep_pdc = enable;
+    keepPdc = enable;
 }
 
-const char* defstring_GetPaths =
-    "void\0bool, MediaTrack*,MediaTrack*,char*,int\0"
+static const char* defstring_GetPaths =
+    "void\0bool,MediaTrack*,MediaTrack*,char*,int\0"
     "includeFx,startInOptional,endInOptional,pathStringOut,"
     "pathStringOut_sz"
     "\0"
     "Get paths. Returns a string of the form "
-    "\"start:fx#1.fx#2...;track:fxs;...;end:fxs\" where track is the track "
-    "number and fx is the fx index. The string is truncated to "
-    "pathStringOut_sz. "
+    "\"start:fx#1.fx#2...,track:fxs,...,end:fxs;...\" where track is the track "
+    "number and fx is the index of an fx that ReaLlm disabled. Paths are separated by "
+    "semicolons. The string is truncated to pathStringOut_sz. "
     "1-based indexing is used. If no MediaTrack* start is provided, all "
     "monitored input tracks are used. If no MediaTrack* end is provided, all "
     "hardware output tracks are used. If includeFx is true, the fx indices are "
     "included.";
 
-void GetPaths(bool includeFx, MediaTrack* startInOptional, MediaTrack* endInOptional,
-              char* pathStringOut, int pathStringOut_sz)
+static std::string FormatDisabledFx(const Track& track, const Project& project)
 {
-    std::string result;
-    std::vector<MediaTrack*> start_points;
-    std::vector<MediaTrack*> end_points;
-    if (startInOptional == nullptr)
-        start_points = inputTracks;
-    else
-        start_points.push_back(startInOptional);
-    if (endInOptional == nullptr)
-        end_points = outputTracks;
-    else
-        end_points.push_back(endInOptional);
-    auto paths = findAllPaths(network, start_points, end_points);
-
-    for (auto&& i : paths)
+    std::string text;
+    for (int i = track.firstFx; i < track.firstFx + track.fxCount; i++)
     {
-        for (auto&& j : i)
-        {
-            auto num_track = (int)GetMediaTrackInfo_Value(j, "IP_TRACKNUMBER");
-            result += std::to_string(num_track);
-            if (includeFx)
-            {
-                auto fx_count = TrackFX_GetCount(j);
-                if (j == GetMasterTrack(NULL) && include_monitoring_fx)
-                    fx_count = fx_count + TrackFX_GetRecCount(j);
-                if (fx_count > 0)
-                    result += ":";
-                for (int k = 0; k < fx_count; k++)
-                {
-                    auto idx = k;
-                    if (j == GetMasterTrack(NULL) && include_monitoring_fx &&
-                        idx >= TrackFX_GetCount(j))
-                        idx = idx - TrackFX_GetCount(j) + 0x1000000;
-                    char buf[BUFSIZ];
-                    TrackFX_GetNamedConfigParm(j, idx, "renamed_name", buf, BUFSIZ);
-                    std::string str = buf;
-                    std::string prefix = prefix_string;
-                    if (str.substr(0, prefix.length()) == prefix)
-                    {
-                        result += std::to_string(idx + 1);
-                        result += ".";
-                    }
-                }
-                if (fx_count > 0)
-                    result.pop_back();
-            }
-            result += ",";
-        }
-        result.pop_back();
-        result += ";";
+        const Fx& fx = project.fxs[i];
+        if (fx.index >= MONITORING_FX_OFFSET && !includeMonitoringFx)
+            continue;
+        if (StartsWith(fx.name, DISABLED_PREFIX))
+            text += (text.empty() ? ":" : ".") + std::to_string(fx.index + 1);
     }
-    if ((int)result.size() > 0)
-        result.pop_back();
-    if ((int)result.size() > pathStringOut_sz)
-        result = result.substr(0, pathStringOut_sz);
-    std::copy(result.begin(), result.end(), pathStringOut);
-    pathStringOut[result.size()] = '\0'; // don't forget the null terminator
+    return text;
 }
 
-const char* defstring_GetSafed =
+static void GetPaths(bool includeFx, MediaTrack* startInOptional, MediaTrack* endInOptional,
+                     char* pathStringOut, int pathStringOut_sz)
+{
+    Project project = ReadProject(GetCurrentProject());
+    if (startInOptional)
+        project.inputs = {startInOptional};
+    if (endInOptional)
+        project.outputs = {endInOptional};
+    FindPaths(&project);
+
+    std::string result;
+    for (const std::vector<MediaTrack*>& path : project.paths)
+    {
+        if (!result.empty())
+            result += ';';
+        for (int i = 0; i < (int)path.size(); i++)
+        {
+            if (i > 0)
+                result += ',';
+            result += std::to_string((int)GetMediaTrackInfo_Value(path[i], "IP_TRACKNUMBER"));
+            if (includeFx)
+                result += FormatDisabledFx(project.tracks[project.trackIndices[path[i]]], project);
+        }
+    }
+    CopyText(result, pathStringOut, pathStringOut_sz);
+}
+
+static const char* defstring_GetSafed =
     "void\0char*,int\0"
     "safeStringOut,safeStringOut_sz"
     "\0"
@@ -1140,60 +762,49 @@ const char* defstring_GetSafed =
     "a "
     "| delimited list of fx names that have been set safed.";
 
-void GetSafed(char* safeStringOut, int safeStringOut_sz)
+static void GetSafed(char* safeStringOut, int safeStringOut_sz)
 {
     std::string result;
-    for (auto&& i : fx_map)
+    Project project = ReadProject(GetCurrentProject());
+    for (const Fx& fx : project.fxs)
     {
-        if (i.second.getSafe())
-        {
-            if (ValidatePtr2(0, i.second.getTrack(), "MediaTrack*"))
-            {
-                auto num_track =
-                    (int)GetMediaTrackInfo_Value(i.second.getTrack(), "IP_TRACKNUMBER");
-                result += std::to_string(num_track) + ":" +
-                          std::to_string(i.second.getFxIndex() + 1) + ";";
-            }
-        }
+        if (!fx.safe && !fx.safeByName)
+            continue;
+        if (!result.empty())
+            result += ';';
+        result += std::to_string((int)GetMediaTrackInfo_Value(fx.track, "IP_TRACKNUMBER")) + ":" +
+                  std::to_string(fx.index + 1);
     }
-    if ((int)result.size() > 0)
-        result.pop_back();
-    for (auto&& i : safed_fx_names)
-    {
-        result += "|";
-        result += i;
-    }
-    if ((int)result.size() > safeStringOut_sz)
-        result = result.substr(0, safeStringOut_sz);
-    std::copy(result.begin(), result.end(), safeStringOut);
-    safeStringOut[result.size()] = '\0'; // don't forget the null terminator
+    for (const std::string& name : safeFxNames)
+        result += "|" + name;
+    CopyText(result, safeStringOut, safeStringOut_sz);
 }
 
-const char* defstring_SetSafed =
-    "void\0char*,bool\0"
+static const char* defstring_SetSafed =
+    "void\0const char*,bool\0"
     "fx_name,isSet"
     "\0"
     "Set safed. Set isSet = true to safe fx name. Set isSet = false to unsafe "
     "fx "
     "name.";
 
-void SetSafed(const char* fx_name, bool isSet)
+static void SetSafed(const char* fxName, bool isSet)
 {
     if (isSet)
-        safed_fx_names.insert(fx_name);
+        safeFxNames.insert(fxName);
     else
-        safed_fx_names.erase(fx_name);
+        safeFxNames.erase(fxName);
 }
 
-const char* defstring_GetVersion =
+static const char* defstring_GetVersion =
     "void\0int*,int*,int*,int*,char*,int\0"
     "majorOut,minorOut,patchOut,buildOut,commitOut,commitOut_sz"
     "\0"
     "Get version. Returns the version of the plugin as integers and the commit "
     "hash as a string. The string is truncated to commitOut_sz.";
 
-void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char* commitOut,
-                int commitOut_sz)
+static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char* commitOut,
+                       int commitOut_sz)
 {
     if (majorOut)
         *majorOut = REALLM_VERSION_MAJOR;
@@ -1203,28 +814,20 @@ void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char
         *patchOut = REALLM_VERSION_PATCH;
     if (buildOut)
         *buildOut = REALLM_VERSION_BUILD;
-
-    if (!commitOut || commitOut_sz <= 0)
-        return;
-
-    const char* commit = REALLM_VERSION_COMMIT;
-    auto commit_len = (int)strlen(commit);
-    auto copy_len = min(commitOut_sz - 1, commit_len);
-    std::copy(commit, commit + copy_len, commitOut);
-    commitOut[copy_len] = '\0';
+    CopyText(REALLM_VERSION_COMMIT, commitOut, commitOut_sz);
 }
 
 void Register()
 {
     reaperVersion = std::stod(GetAppVersion());
 
-    command_id = plugin_register("custom_action", &action);
-    plugin_register("toggleaction", (void*)ToggleActionCallback);
+    commandId = plugin_register("custom_action", &action);
+    plugin_register("toggleaction", (void*)OnToggleActionState);
     plugin_register("hookcommand2", (void*)OnAction);
 
-    plugin_register("API_Llm_Do", (void*)main);
+    plugin_register("API_Llm_Do", (void*)Do);
     plugin_register("APIdef_Llm_Do", (void*)defstring_Do);
-    plugin_register("APIvararg_Llm_Do", reinterpret_cast<void*>(&InvokeReaScriptAPI<&main>));
+    plugin_register("APIvararg_Llm_Do", reinterpret_cast<void*>(&InvokeReaScriptAPI<&Do>));
 
     plugin_register("API_Llm_GetVersion", (void*)GetVersion);
     plugin_register("APIdef_Llm_GetVersion", (void*)defstring_GetVersion);
@@ -1272,4 +875,4 @@ void Register()
                     reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetPdcLimit>));
 }
 } // namespace reallm
-// NOLINTEND(bugprone-throwing-static-initialization,bugprone-unused-local-non-trivial-variable)
+// NOLINTEND(bugprone-throwing-static-initialization)

@@ -1,91 +1,62 @@
 #include "network.h"
 
-#include <algorithm>
-#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-TEST(NetworkTest, AddNodeCreatesEntry)
+typedef std::vector<std::vector<int>> Paths;
+
+static Paths FindPaths(Network<int>* network, int fromNode, int toNode)
 {
-    Network<int> net;
-    net.addNode(1);
-    EXPECT_EQ(net.getNodes().size(), 1);
+    Paths paths;
+    network->findPaths(fromNode, toNode, &paths);
+    return paths;
 }
 
-TEST(NetworkTest, AddLinkConnectsNodes)
+TEST(NetworkTest, UnconnectedNodesHaveNoPath)
 {
-    Network<int> net;
-    net.addNode(1);
-    net.addNode(2);
-    net.addLink(1, 2);
-    EXPECT_EQ(net.getNodes()[1].count(2), 1);
-    EXPECT_EQ(net.getNodes()[2].count(1), 0);
+    Network<int> network;
+    network.addLink(1, 2);
+
+    EXPECT_EQ(FindPaths(&network, 1, 3), Paths{});
+    EXPECT_EQ(FindPaths(&network, 2, 1), Paths{});
 }
 
-TEST(NetworkTest, ClearEmptiesNetwork)
+TEST(NetworkTest, NodeHasPathToItself)
 {
-    Network<int> net;
-    net.addNode(1);
-    net.addLink(1, 1);
-    net.clear();
-    EXPECT_TRUE(net.getNodes().empty());
+    Network<int> network;
+
+    EXPECT_EQ(FindPaths(&network, 1, 1), (Paths{{1}}));
 }
 
-namespace
+TEST(NetworkTest, SplitAndMergeReturnsAllPaths)
 {
+    Network<int> network;
+    network.addLink(1, 2);
+    network.addLink(1, 3);
+    network.addLink(2, 4);
+    network.addLink(3, 2);
+    network.addLink(4, 5);
 
-void dfs(Network<int>& network, int current, int target, std::vector<int>& visited,
-         std::vector<int>& path, std::vector<std::vector<int>>& allPaths)
-{
-    visited.push_back(current);
-    path.push_back(current);
-
-    if (current == target)
-    {
-        allPaths.push_back(path);
-    }
-    else
-    {
-        for (auto&& next : network.getNodes()[current])
-            if (std::find(visited.begin(), visited.end(), next) == visited.end())
-                dfs(network, next, target, visited, path, allPaths);
-    }
-
-    path.pop_back();
-    visited.pop_back();
+    EXPECT_EQ(FindPaths(&network, 1, 5), (Paths{{1, 2, 4, 5}, {1, 3, 2, 4, 5}}));
 }
 
-std::vector<std::vector<int>> findAllPaths(Network<int>& net, int from, int to)
+TEST(NetworkTest, DuplicateLinksGiveOnePath)
 {
-    std::vector<std::vector<int>> result;
-    std::vector<int> visited;
-    std::vector<int> path;
-    dfs(net, from, to, visited, path, result);
-    return result;
+    Network<int> network;
+    network.addLink(1, 2);
+    network.addLink(1, 2);
+
+    EXPECT_EQ(FindPaths(&network, 1, 2), (Paths{{1, 2}}));
 }
 
-} // namespace
-
-TEST(NetworkTraversalTest, SplitAndMergeReturnsAllPaths)
+TEST(NetworkTest, LoopsEnd)
 {
-    // A -> B -> D -> E
-    // A -> C -> B -> D -> E  (split at A, merge at B)
-    Network<int> net;
-    for (int n : {1, 2, 3, 4, 5})
-        net.addNode(n);
-    net.addLink(1, 2);
-    net.addLink(1, 3);
-    net.addLink(2, 4);
-    net.addLink(3, 2);
-    net.addLink(4, 5);
+    Network<int> network;
+    network.addLink(1, 1);
+    network.addLink(1, 2);
+    network.addLink(2, 1);
+    network.addLink(2, 3);
 
-    auto paths = findAllPaths(net, 1, 5);
-
-    std::vector<std::vector<int>> expected{{1, 2, 4, 5}, {1, 3, 2, 4, 5}};
-
-    std::sort(paths.begin(), paths.end());
-    std::sort(expected.begin(), expected.end());
-
-    EXPECT_EQ(paths, expected);
+    EXPECT_EQ(FindPaths(&network, 1, 3), (Paths{{1, 2, 3}}));
 }
