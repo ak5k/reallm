@@ -212,6 +212,7 @@ jobs:
         with:
           path: |
             build/_deps
+            ${{ inputs.windows_artifact_dir }}/_deps
           key: >-
             ${{ inputs.cache_key_prefix }}${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
 
