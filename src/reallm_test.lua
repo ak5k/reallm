@@ -236,7 +236,7 @@ end
 
 -- Signal paths ---------------------------------------------------------------
 
-function tests.accumulates_latency_along_sends_and_folders()
+function tests.accumulates_latency_along_a_send_and_the_master()
   local source = addMonitoredTrack("source")
   local bus = addTrack("bus")
   reaper.SetMediaTrackInfo_Value(source, "B_MAINSEND", 0)
@@ -309,6 +309,193 @@ function tests.handles_offline_fx()
   turnOff()
   equal(fxStates(track), "11", "states after toggle off")
   equal(reaper.TrackFX_GetOffline(track, 0), true, "offline")
+end
+
+-- Adds a track whose only output is the given track, or none.
+local function addTrackInto(destination, name)
+  local track = addTrack(name)
+  reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
+  if destination then reaper.CreateTrackSend(track, destination) end
+  return track
+end
+
+-- A folder in a folder with a monitored child, one ReaFir on each.
+local function addNestedFolders()
+  local outer, inner, child = addTrack("outer"), addTrack("inner"), addMonitoredTrack("child")
+  reaper.SetMediaTrackInfo_Value(outer, "I_FOLDERDEPTH", 1)
+  reaper.SetMediaTrackInfo_Value(inner, "I_FOLDERDEPTH", 1)
+  reaper.SetMediaTrackInfo_Value(child, "I_FOLDERDEPTH", -2)
+  assert(reaper.GetParentTrack(child) == inner and reaper.GetParentTrack(inner) == outer)
+  for _, track in ipairs { outer, inner, child } do addReaFirs(track, 1) end
+  return outer, inner, child
+end
+
+function tests.follows_nested_folders()
+  local outer, inner, child = addNestedFolders()
+  setLimit(2 * REAFIR_LATENCY)
+  turnOn()
+  waitStates(outer, "0")
+  equal(fxStates(child) .. fxStates(inner), "11", "child and inner folder")
+  turnOff()
+  equal(fxStates(outer), "1", "outer folder after toggle off")
+end
+
+function tests.folder_without_parent_send_is_not_followed()
+  local outer, inner, child = addNestedFolders()
+  reaper.SetMediaTrackInfo_Value(child, "B_MAINSEND", 0)
+  reaper.CreateTrackSend(child, outer)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(outer, "0")
+  equal(fxStates(inner), "1", "inner folder")
+end
+
+function tests.follows_a_long_chain_of_buses()
+  local buses = {}
+  for i = 6, 1, -1 do buses[i] = i == 6 and addTrack() or addTrackInto(buses[i + 1]) end
+  for _, bus in ipairs(buses) do addReaFirs(bus, 1) end
+  monitor(buses[1])
+  setLimit(3 * REAFIR_LATENCY)
+  turnOn()
+  waitStates(buses[6], "0")
+  local states = ""
+  for _, bus in ipairs(buses) do states = states .. fxStates(bus) end
+  equal(states, "111000", "states along the chain")
+  turnOff()
+  equal(fxStates(buses[4]) .. fxStates(buses[5]) .. fxStates(buses[6]), "111", "after toggle off")
+end
+
+function tests.slowest_of_parallel_routes_decides()
+  local source = addMonitoredTrack("source")
+  reaper.SetMediaTrackInfo_Value(source, "B_MAINSEND", 0)
+  local mix = addTrack("mix")
+  local direct, slow = addTrackInto(mix, "direct"), addTrackInto(mix, "slow")
+  reaper.CreateTrackSend(source, direct)
+  reaper.CreateTrackSend(source, slow)
+  addReaFirs(slow, 1)
+  addReaFirs(mix, 1)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(mix, "0")
+  equal(fxStates(slow), "1", "slow route")
+end
+
+function tests.track_order_does_not_change_what_is_disabled()
+  local bus = addTrack("bus")
+  local fast, slow = addTrackInto(bus, "fast"), addTrackInto(bus, "slow")
+  monitor(fast)
+  monitor(slow)
+  local half = blockSize() // 2
+  addLatencyFx(slow, half)
+  addLatencyFx(bus, 2 * half)
+  addLatencyFx(bus, half)
+  turnOn()
+  waitStates(bus, "01")
+  settle()
+  equal(fxStates(bus), "01", "stable states")
+end
+
+function tests.follows_a_loop_of_three_tracks()
+  local a, b, c = addMonitoredTrack("a"), addTrack("b"), addTrack("c")
+  reaper.CreateTrackSend(a, b)
+  reaper.CreateTrackSend(b, c)
+  reaper.CreateTrackSend(c, a)
+  for _, track in ipairs { a, b, c } do addReaFirs(track, 1) end
+  setLimit(2 * REAFIR_LATENCY)
+  turnOn()
+  waitStates(c, "0")
+  settle()
+  equal(fxStates(a) .. fxStates(b) .. fxStates(c), "110", "stable states")
+  turnOff()
+  equal(fxStates(c), "1", "after toggle off")
+end
+
+function tests.feedback_bus_belongs_to_the_monitored_chain()
+  local source = addMonitoredTrack("source")
+  local feedback = addTrackInto(source, "feedback")
+  reaper.CreateTrackSend(source, feedback)
+  addReaFirs(source, 1)
+  addReaFirs(feedback, 1)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(feedback, "0")
+  equal(fxStates(source), "1", "source")
+end
+
+function tests.second_input_into_a_loop_is_followed()
+  local source = addMonitoredTrack("source")
+  local feedback = addTrackInto(source, "feedback")
+  reaper.CreateTrackSend(source, feedback)
+  local second = addTrackInto(feedback, "second")
+  monitor(second)
+  addReaFirs(second, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(second, "10")
+end
+
+function tests.hardware_output_in_the_middle_of_a_chain()
+  local deadEnd = addTrackInto(nil, "dead end")
+  local bus = addTrackInto(deadEnd, "bus")
+  local source = addTrackInto(bus, "source")
+  monitor(source)
+  for _, track in ipairs { source, bus, deadEnd } do addReaFirs(track, 1) end
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  equal(fxStates(bus), "1", "bus without a hardware output")
+  reaper.CreateTrackSend(bus, nil)
+  waitStates(bus, "0")
+  settle()
+  equal(fxStates(deadEnd), "1", "track that is never heard")
+end
+
+function tests.sidechain_sends_are_followed()
+  local source = addMonitoredTrack("source")
+  local target = addTrack("target")
+  reaper.SetMediaTrackInfo_Value(target, "I_NCHAN", 4)
+  local send = reaper.CreateTrackSend(source, target)
+  reaper.SetTrackSendInfo_Value(source, 0, send, "I_DSTCHAN", 2)
+  addReaFirs(source, 1)
+  addReaFirs(target, 1)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(target, "0")
+end
+
+function tests.follows_routing_changes_while_on()
+  local source, bus = addMonitoredTrack("source"), addTrack("bus")
+  addReaFirs(source, 1)
+  addReaFirs(bus, 1)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  equal(fxStates(bus), "1", "bus before the send")
+  local send = reaper.CreateTrackSend(source, bus)
+  waitStates(bus, "0")
+  reaper.RemoveTrackSend(source, 0, send)
+  waitStates(bus, "1")
+end
+
+function tests.heavily_nested_routing_stays_fast()
+  local tracks = { addMonitoredTrack() }
+  for i = 2, 24 do
+    tracks[i] = addTrack()
+    for j = 1, i - 1 do reaper.CreateTrackSend(tracks[j], tracks[i]) end
+  end
+  addReaFirs(tracks[1], 1)
+  addReaFirs(tracks[24], 1)
+  limitToOneReaFir()
+  local start = reaper.time_precise()
+  reaper.Llm_Do()
+  local cycleSeconds = reaper.time_precise() - start
+  equal(fxStates(tracks[24]), "0", "last track")
+  start = reaper.time_precise()
+  local paths = reaper.Llm_GetPaths(false, nil, nil)
+  local pathsSeconds = reaper.time_precise() - start
+  assert(#paths > 100, "paths: " .. paths)
+  assert(cycleSeconds < 0.1, "one cycle took " .. cycleSeconds .. " s")
+  assert(pathsSeconds < 0.1, "Llm_GetPaths took " .. pathsSeconds .. " s")
 end
 
 function tests.handles_feedback_routing()

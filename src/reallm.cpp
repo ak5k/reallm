@@ -80,6 +80,7 @@ public:
     int firstFx{0};
     int fxCount{0};
     bool monitored{false};
+    int inputLatency{0}; // of the slowest monitored route to this track
 };
 
 // A project as it is during one call from REAPER. It holds REAPER's pointers, which the user can
@@ -95,7 +96,6 @@ public:
     Network<MediaTrack*> network;
     std::vector<MediaTrack*> inputs;
     std::vector<MediaTrack*> outputs;
-    std::vector<std::vector<MediaTrack*>> paths;
 };
 
 static bool StartsWith(const std::string& text, const char* prefix)
@@ -305,13 +305,6 @@ static ReaProject* GetCurrentProject()
     return EnumProjects(-1, nullptr, 0);
 }
 
-static void FindPaths(Project* project)
-{
-    for (MediaTrack* input : project->inputs)
-        for (MediaTrack* output : project->outputs)
-            project->network.findPaths(input, output, &project->paths);
-}
-
 // Latency ---------------------------------------------------------------------------------------
 
 // Largest power of two that fits in the audio device latency, or 0 without a device.
@@ -344,8 +337,8 @@ static std::string GetChainPdcMode(MediaTrack* track)
     return mode.empty() ? CHAIN_PDC_DEFAULT : mode;
 }
 
-// Returns the latency of the path up to and including this track.
-static int MarkFxOverLimit(Track* track, int pathLatency, int blockSize, Project* project)
+// Returns the latency after this track.
+static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 {
     int limit = (int)(blockSize * pdcFactor);
     std::string mode = keepPdc ? GetChainPdcMode(track->track) : CHAIN_PDC_IGNORE;
@@ -358,7 +351,7 @@ static int MarkFxOverLimit(Track* track, int pathLatency, int blockSize, Project
             continue;
         if (fx.controlled && fx.safe && !fx.enabled)
             fx.safe = false; // the user disabled it again
-        if (fx.overLimit || (!fx.controlled && !fx.enabled))
+        if (!fx.controlled && !fx.enabled)
             continue;
 
         // The original latency is unknown while a parameter change is active, and for plugins that
@@ -377,7 +370,7 @@ static int MarkFxOverLimit(Track* track, int pathLatency, int blockSize, Project
         if (mode != CHAIN_PDC_IGNORE)
             addedLatency = RoundUpToBlock(newChainLatency, blockSize);
 
-        if (fx.latency > 0 && !isSafe && pathLatency + addedLatency > limit)
+        if (fx.latency > 0 && !isSafe && track->inputLatency + addedLatency > limit)
             fx.overLimit = true;
         else
             chainLatency = newChainLatency;
@@ -385,7 +378,7 @@ static int MarkFxOverLimit(Track* track, int pathLatency, int blockSize, Project
 
     if (mode != CHAIN_PDC_IGNORE)
         chainLatency = RoundUpToBlock(chainLatency, blockSize);
-    return pathLatency + chainLatency;
+    return track->inputLatency + chainLatency;
 }
 
 // Monitored tracks ignore PDC unless keepPdc is set. The modes that this replaced are saved in the
@@ -548,15 +541,15 @@ static void RunCycle()
 
     double startTime = time_precise();
     Project project = ReadProject(GetCurrentProject());
-    FindPaths(&project);
-    for (const std::vector<MediaTrack*>& path : project.paths)
+    for (MediaTrack* mediaTrack : project.network.sortBetween(project.inputs, project.outputs))
     {
-        int latency = 0;
-        for (MediaTrack* mediaTrack : path)
+        Track& track = project.tracks[project.trackIndices[mediaTrack]];
+        track.monitored = true;
+        int latency = MarkFxOverLimit(&track, blockSize, &project);
+        for (MediaTrack* next : project.network.getLinks(mediaTrack))
         {
-            Track& track = project.tracks[project.trackIndices[mediaTrack]];
-            track.monitored = true;
-            latency = MarkFxOverLimit(&track, latency, blockSize, &project);
+            Track& nextTrack = project.tracks[project.trackIndices[next]];
+            nextTrack.inputLatency = std::max(nextTrack.inputLatency, latency);
         }
     }
     UpdateChainPdcModes(&project);
@@ -733,10 +726,16 @@ static void GetPaths(bool includeFx, MediaTrack* startInOptional, MediaTrack* en
         project.inputs = {startInOptional};
     if (endInOptional)
         project.outputs = {endInOptional};
-    FindPaths(&project);
+
+    // Every path takes at least two characters, so more paths would not fit.
+    size_t maxPaths = (std::max(pathStringOut_sz, 0) / 2) + 1;
+    std::vector<std::vector<MediaTrack*>> paths;
+    for (MediaTrack* input : project.inputs)
+        for (MediaTrack* output : project.outputs)
+            project.network.findPaths(input, output, maxPaths, &paths);
 
     std::string result;
-    for (const std::vector<MediaTrack*>& path : project.paths)
+    for (const std::vector<MediaTrack*>& path : paths)
     {
         if (!result.empty())
             result += ';';
