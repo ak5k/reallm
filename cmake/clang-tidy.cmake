@@ -4,8 +4,6 @@ option(CLANG_TIDY_ENABLE "Enable clang-tidy integration for project targets" ON)
 set(CLANG_TIDY_PATH "" CACHE FILEPATH "Absolute path to clang-tidy executable")
 
 function(_resolve_clang_tidy out_var)
-    set(_clang_tidy_executable "")
-
     if(CLANG_TIDY_PATH)
         set(_clang_tidy_executable "${CLANG_TIDY_PATH}")
     else()
