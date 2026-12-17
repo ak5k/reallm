@@ -196,7 +196,8 @@ jobs:
     if: needs.prepare-release.outputs.released == 'true'
     uses: ./.github/workflows/build-matrix.yml
     with:
-      checkout_ref: ${{ needs.prepare-release.outputs.tag }}
+      # An updated prerelease keeps its tag on the older commit, so build the branch's commit.
+      checkout_ref: ${{ needs.prepare-release.outputs.is_update == 'true' && github.sha || needs.prepare-release.outputs.tag }}
       build_type: Release
       windows_preset: windows-msvc-ninja-release
       windows_artifact_dir: build/windows-msvc-ninja-release

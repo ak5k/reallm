@@ -149,6 +149,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_ref }}
+          # CMake reads the version from the tags.
+          fetch-depth: 0
 
       - name: Setup Homebrew Unix
         if: runner.os != 'Windows'
