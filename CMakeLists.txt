@@ -4,7 +4,7 @@ find_package(Git REQUIRED)
 
 set(_version "0.0.0")
 execute_process(
-    COMMAND ${GIT_EXECUTABLE} tag --list --sort=-version:refname
+    COMMAND ${GIT_EXECUTABLE} tag --list --merged HEAD --sort=-version:refname
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     OUTPUT_VARIABLE _git_tags
     OUTPUT_STRIP_TRAILING_WHITESPACE
