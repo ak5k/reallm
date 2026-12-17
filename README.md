@@ -4,7 +4,7 @@
 
 Cubase/Logic style low latency monitoring mode for REAPER. While enabled, restricts PDC latency ('plugin delay') to one block/buffer size by bypassing plugins from input monitored signalchains. Re-enables plugins once signalchain is no longer input monitored, or ReaLlm is disabled. While ReaLlm is enabled, disabled plugins can be re-enabled manually, and ReaLlm will consider them 'safed' and leave them untouched, unless they're again manually re-disabled. Remembers 'safed' plugins per REAPER project. Leaves already disabled plugins untouched. Track with names containing "Llm" are treated as monitored inputs.
 
-Use `ReaLlm: Low latency monitoring` REAPER action list toggle to enable/disable low latency monitoring. Or map a toolbar, keyboard and/or MIDI shortcut for the action.
+Use `ReaLlm: REAPER Low latency monitoring` REAPER action list toggle to enable/disable low latency monitoring. Or map a toolbar, keyboard and/or MIDI shortcut for the action.
 
 Also provides REAPER API functions for ReaScripting.
 API documentation available in REAPER Help > ReaScript documentation...
@@ -30,7 +30,7 @@ cmake --build --preset windows-msvc-ninja-release
 
 ### Tests
 
-`ctest --preset windows-msvc-ninja-debug` runs the unit tests. The integration tests in `src/reallm_test.lua` run inside a portable REAPER on Windows:
+After a build, `ctest --preset windows-msvc-ninja-debug` runs the unit tests. The integration tests in `src/reallm_test.lua` need Windows, PowerShell 7.6, and a portable REAPER, so CI does not run them:
 
 1. Copy the REAPER program folder, for example to `D:\reaper-portable`, and create a `reaper.ini` there that contains the line `[REAPER]`.
 2. Start it with `reaper.exe -newinst -cfgfile D:\reaper-portable\reaper.ini`. Without `-cfgfile`, REAPER can open your normal profile instead.
