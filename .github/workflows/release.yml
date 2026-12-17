@@ -208,6 +208,22 @@ jobs:
     needs: [prepare-release, build-release-assets]
     if: needs.prepare-release.outputs.released == 'true'
     steps:
+      # A run without new commits finds the tag of the last release again.
+      - name: Refuse to touch a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          if replaceable=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' 2>&1); then
+            if [ "$replaceable" != "true" ]; then
+              echo "::error::Release $TAG is already published; not changing it."
+              exit 1
+            fi
+          elif [ "$replaceable" != "release not found" ]; then
+            echo "::error::Could not check release $TAG: $replaceable"
+            exit 1
+          fi
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
