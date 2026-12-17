@@ -881,6 +881,71 @@ function tests.random_user_bypasses_are_respected()
   end
 end
 
+-- Undo -----------------------------------------------------------------------
+
+local function userEdit(description, edit)
+  reaper.Undo_BeginBlock()
+  edit()
+  reaper.Undo_EndBlock(description, -1)
+end
+
+-- One armed track where ReaLlm disabled the second fx, with "arm" as the user's last edit.
+local function armWithUndo()
+  userEdit("add track", function() addReaFirs(addTrack(), 2) end)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  userEdit("arm", function() monitor(reaper.GetTrack(0, 0)) end)
+  waitStates(reaper.GetTrack(0, 0), "10")
+  settle()
+end
+
+function tests.undo_and_redo_work_across_reallms_own_step()
+  armWithUndo()
+  local function check(what, armed, states, redo)
+    settle()
+    local track = reaper.GetTrack(0, 0)
+    equal(reaper.GetMediaTrackInfo_Value(track, "I_RECARM"), armed, "armed after " .. what)
+    equal(fxStates(track), states, "states after " .. what)
+    equal(reaper.Undo_CanRedo2(0), redo, "next redo after " .. what)
+    equal(reaper.Llm_GetSafed(), "", "safe list after " .. what)
+  end
+  reaper.Undo_DoUndo2(0)
+  check("first undo", 1, "11", "ReaLlm")
+  reaper.Undo_DoUndo2(0)
+  check("second undo", 0, "11", "arm")
+  reaper.Undo_DoRedo2(0)
+  check("first redo", 1, "11", "ReaLlm")
+  reaper.Undo_DoRedo2(0)
+  check("second redo", 1, "10", nil)
+  turnOff()
+  equal(fxStates(reaper.GetTrack(0, 0)), "11", "states after toggle off")
+end
+
+function tests.continues_at_the_next_edit_after_an_undo()
+  armWithUndo()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(fxStates(reaper.GetTrack(0, 0)), "11", "states after undo")
+  userEdit("volume", function()
+    reaper.SetMediaTrackInfo_Value(reaper.GetTrack(0, 0), "D_VOL", 0.5)
+  end)
+  waitStates(reaper.GetTrack(0, 0), "10")
+end
+
+function tests.toggling_on_works_after_an_undo()
+  armWithUndo()
+  turnOff()
+  settle()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+  turnOn()
+  waitStates(reaper.GetTrack(0, 0), "10")
+end
+
 -- Parameter changes ----------------------------------------------------------
 
 function tests.parameter_change_replaces_bypass()
@@ -967,6 +1032,62 @@ function tests.parameter_change_that_lowers_latency_is_stable()
   end
   turnOff()
   waitFor("latency back", function() return latencyOf(track, fx) == high end)
+end
+
+local function assertActiveChangeIsReverted(clear)
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  turnOn()
+  waitFor("val1", function() return reaper.TrackFX_GetParamNormalized(track, fx, 1) == 0.75 end)
+  settle()
+  clear()
+  waitStates(track, "10")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after clearing")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after toggle off")
+end
+
+function tests.clearing_all_parameter_changes_reverts_active_ones()
+  assertActiveChangeIsReverted(function() reaper.Llm_SetParameterChange("", -666, 0, 0) end)
+end
+
+function tests.clearing_one_parameter_change_reverts_it_when_active()
+  assertActiveChangeIsReverted(function() reaper.Llm_SetParameterChange("reallm_test", 1, 0, 0) end)
+end
+
+function tests.replacing_an_active_parameter_change_applies_the_new_values()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  local function value() return reaper.TrackFX_GetParamNormalized(track, fx, 1) end
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  turnOn()
+  waitFor("val1", function() return value() == 0.75 end)
+  settle()
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.5, 0)
+  waitFor("new val1", function() return value() == 0.5 end)
+  turnOff()
+  equal(value(), 0, "value after toggle off")
+end
+
+function tests.setting_the_same_parameter_change_again_changes_nothing()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  local function set() reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25) end
+  set()
+  turnOn()
+  waitFor("val1", function() return reaper.TrackFX_GetParamNormalized(track, fx, 1) == 0.75 end)
+  settle()
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1 do
+    set()
+    equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.75, "value")
+    coroutine.yield()
+  end
 end
 
 -- Other API ------------------------------------------------------------------

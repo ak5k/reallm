@@ -52,6 +52,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(TrackFX_SetNamedConfigParm),
         REQUIRED_API(TrackFX_SetParamNormalized),
         REQUIRED_API(Undo_BeginBlock2),
+        REQUIRED_API(Undo_CanRedo2),
         REQUIRED_API(Undo_EndBlock2),
         REQUIRED_API(guidToString),
         REQUIRED_API(plugin_register),

@@ -18,6 +18,7 @@
 #define ACTION_NAME "ReaLlm: REAPER Low latency monitoring"
 #define STATE_SECTION "ak5k"
 #define DISABLED_PREFIX "llm "
+#define UNDO_STEP "ReaLlm"
 #define MONITORING_FX_OFFSET 0x1000000
 #define AUTOMATION_OVERRIDE_BYPASS 6
 #define CLEAR_ALL_PARAMETER_CHANGES (-666)
@@ -36,6 +37,7 @@ namespace reallm
 static custom_action_register_t action = {0, ACTION_ID, ACTION_NAME, nullptr};
 static int commandId{0};
 static bool isOn{false};
+static bool isFirstCycle{false}; // after the user turned ReaLlm on
 static double reaperVersion{0};
 
 static double pdcFactor{1.0};
@@ -171,14 +173,18 @@ static void LoadFxState(Project* project)
         if (fields.size() == 3)
             entries[fields[0]] = fields;
     }
-    if (entries.empty())
-        return;
 
     for (Fx& fx : project->fxs)
     {
+        bool hasPrefix = StartsWith(fx.name, DISABLED_PREFIX);
         auto entry = entries.find(fx.guid);
         if (entry == entries.end())
+        {
+            // ReaLlm disabled it, but a copy or a redo is not in the saved state.
+            fx.parameterChanged = hasPrefix && fx.enabled && HasParameterChange(fx.name);
+            fx.controlled = fx.parameterChanged || (hasPrefix && !fx.enabled);
             continue;
+        }
 
         std::string safe = entry->second[1];
         bool parameterChanged = entry->second[2] == "1";
@@ -186,6 +192,8 @@ static void LoadFxState(Project* project)
             continue; // the user disabled it while ReaLlm was off
         if (parameterChanged && !HasParameterChange(fx.name))
             continue; // the parameter change has been cleared
+        if (safe == "0" && fx.enabled && !hasPrefix && !skipRenaming)
+            continue; // an undo enabled it, since the user's bypass button keeps the prefix
         fx.controlled = true;
         fx.parameterChanged = parameterChanged;
         fx.safe = safe != "0" || (fx.enabled && !parameterChanged);
@@ -506,6 +514,27 @@ static void RestoreFx(Fx* fx)
     RemovePrefix(fx);
 }
 
+static void ChangeFx(Project* project, const std::vector<Fx*>& toDisable,
+                     const std::vector<Fx*>& toRestore, const std::vector<Fx*>& toRename)
+{
+    if (toDisable.empty() && toRestore.empty() && toRename.empty())
+        return;
+
+    Undo_BeginBlock2(project->handle);
+    PreventUIRefresh(1);
+    int automationOverride = GetGlobalAutomationOverride();
+    SetGlobalAutomationOverride(AUTOMATION_OVERRIDE_BYPASS);
+    for (Fx* fx : toDisable)
+        DisableFx(fx);
+    for (Fx* fx : toRestore)
+        RestoreFx(fx);
+    for (Fx* fx : toRename)
+        RemovePrefix(fx);
+    SetGlobalAutomationOverride(automationOverride);
+    PreventUIRefresh(-1);
+    Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
+}
+
 static void ApplyFxChanges(Project* project, bool monitoring)
 {
     std::vector<Fx*> toDisable;
@@ -524,31 +553,22 @@ static void ApplyFxChanges(Project* project, bool monitoring)
             continue;
         }
 
-        // Copies of disabled fx have the prefix, but are not in the saved state.
-        bool isOrphan = !fx.controlled && hasPrefix;
         if (fx.overLimit && !fx.controlled)
             toDisable.push_back(&fx);
-        else if (isOrphan || (fx.controlled && !fx.safe && !fx.overLimit))
+        else if (fx.controlled && !fx.safe && !fx.overLimit)
             toRestore.push_back(&fx);
-        else if (!monitoring && fx.controlled && hasPrefix)
+        else if (hasPrefix && (!fx.controlled || !monitoring))
             toRename.push_back(&fx);
     }
-    if (toDisable.empty() && toRestore.empty() && toRename.empty())
-        return;
+    ChangeFx(project, toDisable, toRestore, toRename);
+}
 
-    Undo_BeginBlock2(project->handle);
-    PreventUIRefresh(1);
-    int automationOverride = GetGlobalAutomationOverride();
-    SetGlobalAutomationOverride(AUTOMATION_OVERRIDE_BYPASS);
-    for (Fx* fx : toDisable)
-        DisableFx(fx);
-    for (Fx* fx : toRestore)
-        RestoreFx(fx);
-    for (Fx* fx : toRename)
-        RemovePrefix(fx);
-    SetGlobalAutomationOverride(automationOverride);
-    PreventUIRefresh(-1);
-    Undo_EndBlock2(project->handle, "ReaLlm", UNDO_STATE_FX);
+// True when the user went back in the undo history to just before one of ReaLlm's own steps. Any
+// change there would discard the steps that the user can redo.
+static bool IsOwnStepUndone(ReaProject* project)
+{
+    const char* nextRedo = Undo_CanRedo2(project);
+    return nextRedo && strcmp(nextRedo, UNDO_STEP) == 0;
 }
 
 static void RunCycle()
@@ -558,6 +578,9 @@ static void RunCycle()
     int blockSize = GetBlockSize();
     if (blockSize == 0)
         return;
+    if (!isFirstCycle && IsOwnStepUndone(GetCurrentProject()))
+        return;
+    isFirstCycle = false;
     if (reaperVersion < 6.72)
         keepPdc = true; // these versions cannot ignore PDC
 
@@ -619,6 +642,7 @@ static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int 
     isOn = !isOn;
     if (isOn)
     {
+        isFirstCycle = true;
         plugin_register("timer", (void*)OnTimer);
     }
     else
@@ -689,14 +713,38 @@ static const char* defstring_SetParameterChange =
     "between values val1 and val2 for fx_name and parameter_index instead of "
     "disabling the effect. Use custom fx names to identify individual fx.";
 
+// Gives these fx their original values, so the next cycle decides about them again.
+static void RestoreParameterChanges(const std::string& fxName)
+{
+    for (int i = 0; ReaProject* handle = EnumProjects(i, nullptr, 0); i++)
+    {
+        Project project = ReadProject(handle);
+        std::vector<Fx*> toRestore;
+        for (Fx& fx : project.fxs)
+            if (fx.controlled && fx.parameterChanged && fx.name.find(fxName) != std::string::npos)
+                toRestore.push_back(&fx);
+        if (toRestore.empty())
+            continue;
+        ChangeFx(&project, {}, toRestore, {});
+        SaveFxState(&project, true);
+    }
+}
+
 static void SetParameterChange(const char* fxName, int parameterIndex, double val1, double val2)
 {
     if (parameterIndex == CLEAR_ALL_PARAMETER_CHANGES)
     {
+        RestoreParameterChanges("");
         parameterChanges.clear();
         return;
     }
 
+    for (const ParameterChange& change : parameterChanges)
+        if (change.fxName == fxName && change.parameterIndex == parameterIndex &&
+            change.val1 == val1 && change.val2 == val2)
+            return; // scripts may set the same change repeatedly
+
+    RestoreParameterChanges(fxName);
     for (int i = (int)parameterChanges.size() - 1; i >= 0; i--)
         if (parameterChanges[i].fxName == fxName &&
             parameterChanges[i].parameterIndex == parameterIndex)
