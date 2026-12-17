@@ -204,10 +204,6 @@ jobs:
       run_tests: true
       artifact_prefix: release
       cache_key_prefix: release-
-      package_with_cpack: true
-      sign_windows_artifacts: true
-      notarize_macos: true
-    secrets: inherit
 
   upload-artifacts:
     name: Upload artifacts to release
@@ -234,9 +230,6 @@ jobs:
             release-artifacts/**/*.pdb
             release-artifacts/**/*.so
             release-artifacts/**/*.dylib
-            release-artifacts/**/*.exe
-            release-artifacts/**/*.deb
-            release-artifacts/**/*.pkg
           fail_on_unmatched_files: false
           overwrite_files: true
 
@@ -252,8 +245,5 @@ jobs:
             release-artifacts/**/*.pdb
             release-artifacts/**/*.so
             release-artifacts/**/*.dylib
-            release-artifacts/**/*.exe
-            release-artifacts/**/*.deb
-            release-artifacts/**/*.pkg
           fail_on_unmatched_files: false
           overwrite_files: true

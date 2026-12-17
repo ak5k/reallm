@@ -92,6 +92,3 @@ else()
         PUBLIC -Wall -Wextra -Werror -Wno-conversion -Wno-sign-conversion
     )
 endif()
-
-include(cmake/code-signing.cmake)
-include(cmake/packaging.cmake)
