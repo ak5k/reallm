@@ -1,0 +1,18 @@
+desc:reallm_test
+// Reports a latency set by slider 1, so tests can place a plugin at any latency.
+slider1:latency=0<0,65536,1>Latency (samples)
+slider2:other=0<0,1,0.01>Unrelated parameter
+in_pin:left
+in_pin:right
+out_pin:left
+out_pin:right
+
+@init
+pdc_bot_ch = 0;
+pdc_top_ch = 2;
+
+@slider
+pdc_delay = latency;
+
+@block
+pdc_delay = latency;

@@ -28,6 +28,18 @@ cmake --preset windows-msvc-ninja-release
 cmake --build --preset windows-msvc-ninja-release
 ```
 
+### Tests
+
+`ctest --preset windows-msvc-ninja-debug` runs the unit tests. The integration tests in `src/reallm_test.lua` run inside a portable REAPER on Windows:
+
+1. Copy the REAPER program folder, for example to `D:\reaper-portable`, and create a `reaper.ini` there that contains the line `[REAPER]`.
+2. Start it with `reaper.exe -newinst -cfgfile D:\reaper-portable\reaper.ini`. Without `-cfgfile`, REAPER can open your normal profile instead.
+3. Select an audio device, turn off "Close audio device when stopped and application is inactive", and quit.
+
+```powershell
+./run-reaper-tests.ps1 -ReaperDir D:\reaper-portable -PluginPath build/windows-msvc-ninja-debug/reaper_reallm-x64.dll
+```
+
 ### Installation
 
 Install from [ReaPack](https://reapack.com) or download [latest release](https://github.com/ak5k/reallm/releases/latest) for your computer architecture (e.g. `x64.dll` for 64-bit Windows PC or `arm64.dylib` for M1 Mac) and place it in your REAPER `UserPlugins` directory.

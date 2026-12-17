@@ -1,0 +1,824 @@
+-- Integration tests that run inside REAPER. Start them with run-reaper-tests.ps1,
+-- which gives every test its own REAPER process and an empty project.
+
+local REAFIR = "ReaFir"
+local REAFIR_LATENCY = 4096
+local LATENCY_JSFX = "JS: reallm_test"
+local LATENCY_SLIDER_MAX = 65536
+local NO_INPUT = -1
+local COMMAND = reaper.NamedCommandLookup("_AK5K_REALLM")
+local AUTOMATION_OVERRIDE_NONE = -1
+
+local tests = {}
+
+-- Helpers --------------------------------------------------------------------
+
+local function sleep(seconds)
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < seconds do coroutine.yield() end
+end
+
+-- Long enough for several complete ReaLlm cycles in a small project.
+local function settle() sleep(0.8) end
+
+local function waitFor(description, condition, timeoutSeconds)
+  local start = reaper.time_precise()
+  while not condition() do
+    if reaper.time_precise() - start > (timeoutSeconds or 3) then
+      error("timed out waiting for: " .. description, 2)
+    end
+    coroutine.yield()
+  end
+end
+
+local function equal(actual, expected, what)
+  if actual ~= expected then
+    error(string.format("%s: expected %q, got %q", what, tostring(expected), tostring(actual)), 2)
+  end
+end
+
+local function isOn() return reaper.GetToggleCommandState(COMMAND) == 1 end
+local function toggle() reaper.Main_OnCommand(COMMAND, 0) end
+local function turnOn() assert(not isOn()); toggle(); assert(isOn(), "toggle state is off") end
+local function turnOff() assert(isOn()); toggle(); assert(not isOn(), "toggle state is on") end
+
+local function addTrack(name)
+  local index = reaper.CountTracks(0)
+  reaper.InsertTrackAtIndex(index, false)
+  local track = reaper.GetTrack(0, index)
+  reaper.GetSetMediaTrackInfo_String(track, "P_NAME", name or "", true)
+  return track
+end
+
+-- Monitored, but without a hardware input, so a live microphone never reaches the output.
+local function monitor(track)
+  reaper.SetMediaTrackInfo_Value(track, "I_RECINPUT", NO_INPUT)
+  reaper.SetMediaTrackInfo_Value(track, "I_RECMON", 1)
+  reaper.SetMediaTrackInfo_Value(track, "I_RECARM", 1)
+end
+
+local function unmonitor(track) reaper.SetMediaTrackInfo_Value(track, "I_RECARM", 0) end
+
+local function addMonitoredTrack(name)
+  local track = addTrack(name)
+  monitor(track)
+  return track
+end
+
+local function addFx(track, name)
+  local fx = reaper.TrackFX_AddByName(track, name, false, -1)
+  assert(fx >= 0, "cannot add " .. name)
+  return fx
+end
+
+local function addReaFirs(track, count)
+  for _ = 1, count do addFx(track, REAFIR) end
+end
+
+local function latencyOf(track, fx)
+  local _, latency = reaper.TrackFX_GetNamedConfigParm(track, fx, "pdc")
+  return tonumber(latency)
+end
+
+local function addLatencyFx(track, samples)
+  local fx = addFx(track, LATENCY_JSFX)
+  reaper.TrackFX_SetParam(track, fx, 0, samples)
+  waitFor("test plugin latency", function() return latencyOf(track, fx) == samples end)
+  return fx
+end
+
+local function enabled(track, fx) return reaper.TrackFX_GetEnabled(track, fx) end
+local function setEnabled(track, fx, on) reaper.TrackFX_SetEnabled(track, fx, on) end
+
+local function fxStates(track)
+  local states = {}
+  for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
+    states[#states + 1] = enabled(track, fx) and "1" or "0"
+  end
+  return table.concat(states)
+end
+
+local function renamedName(track, fx)
+  local _, name = reaper.TrackFX_GetNamedConfigParm(track, fx, "renamed_name")
+  return name
+end
+
+local function rename(track, fx, name)
+  reaper.TrackFX_SetNamedConfigParm(track, fx, "renamed_name", name)
+end
+
+local function chainPdcMode(track)
+  local _, mode = reaper.TrackFX_GetNamedConfigParm(track, 0, "chain_pdc_mode")
+  return mode
+end
+
+local function blockSize()
+  local input, output = reaper.GetInputOutputLatency()
+  local size = 1
+  while size * 2 <= math.max(input, output) do size = size * 2 end
+  return size
+end
+
+local function setLimit(samples) reaper.Llm_SetPdcLimit(samples / blockSize()) end
+
+-- One ReaFir fits, a second one does not.
+local function limitToOneReaFir() setLimit(REAFIR_LATENCY) end
+
+local function waitStates(track, expected)
+  local ok = pcall(waitFor, "", function() return fxStates(track) == expected end)
+  if not ok then error("fx states: expected " .. expected .. ", got " .. fxStates(track), 2) end
+end
+
+-- Saves as the project's own file, so REAPER does not ask about unsaved changes later.
+local function saveProject(name)
+  local SET_AS_PROJECT_FILE = 8
+  local file = os.getenv("REALLM_TEST_DIR") .. "/" .. name .. ".rpp"
+  reaper.Main_SaveProjectEx(0, file, SET_AS_PROJECT_FILE)
+  assert(reaper.IsProjectDirty(0) == 0, "project is dirty after saving")
+  return file
+end
+
+-- Core behaviour -------------------------------------------------------------
+
+function tests.disables_fx_over_limit_and_restores_on_toggle_off()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 3)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "100")
+  equal(renamedName(track, 1):sub(1, 4), "llm ", "prefix of disabled fx")
+  settle()
+  equal(fxStates(track), "100", "stable states")
+  turnOff()
+  equal(fxStates(track), "111", "states after toggle off")
+  for fx = 0, 2 do equal(renamedName(track, fx), "", "name after toggle off") end
+end
+
+function tests.default_limit_is_one_block()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  addLatencyFx(track, 1)
+  turnOn()
+  waitStates(track, "10")
+end
+
+function tests.leaves_unmonitored_tracks_alone()
+  local track = addTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  equal(fxStates(track), "11", "states")
+end
+
+function tests.restores_fx_when_monitoring_ends()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  unmonitor(track)
+  waitStates(track, "11")
+  equal(renamedName(track, 1), "", "name after restore")
+end
+
+function tests.track_named_Llm_counts_as_monitored()
+  local track = addTrack("my Llm input")
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+end
+
+function tests.keeps_user_disabled_fx_disabled()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 3)
+  setEnabled(track, 0, false)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "010")
+  turnOff()
+  equal(fxStates(track), "011", "states after toggle off")
+end
+
+function tests.restores_custom_fx_name()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  rename(track, 1, "My EQ")
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  equal(renamedName(track, 1), "llm My EQ", "name while disabled")
+  turnOff()
+  equal(renamedName(track, 1), "My EQ", "name after toggle off")
+end
+
+function tests.leaves_user_fx_with_llm_inside_its_name_alone()
+  local track = addTrack()
+  addReaFirs(track, 1)
+  rename(track, 0, "Vellm comp")
+  setEnabled(track, 0, false)
+  turnOn()
+  settle()
+  equal(renamedName(track, 0), "Vellm comp", "name")
+  equal(fxStates(track), "0", "states")
+end
+
+function tests.cleans_up_orphaned_prefix()
+  local track = addTrack()
+  addReaFirs(track, 1)
+  rename(track, 0, "llm My EQ")
+  setEnabled(track, 0, false)
+  turnOn()
+  waitStates(track, "1")
+  equal(renamedName(track, 0), "My EQ", "name")
+end
+
+-- Signal paths ---------------------------------------------------------------
+
+function tests.accumulates_latency_along_sends_and_folders()
+  local source = addMonitoredTrack("source")
+  local bus = addTrack("bus")
+  reaper.SetMediaTrackInfo_Value(source, "B_MAINSEND", 0)
+  reaper.CreateTrackSend(source, bus)
+  addReaFirs(source, 1)
+  addReaFirs(bus, 1)
+  local master = reaper.GetMasterTrack(0)
+  addReaFirs(master, 1)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(bus, "0")
+  waitStates(master, "0")
+  equal(fxStates(source), "1", "source")
+  turnOff()
+  equal(fxStates(bus) .. fxStates(master), "11", "after toggle off")
+end
+
+function tests.ignores_muted_sends()
+  local source = addMonitoredTrack("source")
+  local bus = addTrack("bus")
+  local send = reaper.CreateTrackSend(source, bus)
+  reaper.SetTrackSendInfo_Value(source, 0, send, "B_MUTE", 1)
+  addReaFirs(source, 1)
+  addReaFirs(bus, 1)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  equal(fxStates(bus), "1", "bus")
+end
+
+function tests.fx_disabled_on_one_path_adds_no_latency_to_another()
+  local slow = addMonitoredTrack("slow")
+  local fast = addMonitoredTrack("fast")
+  local bus = addTrack("bus")
+  for _, track in ipairs { slow, fast } do
+    reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
+    reaper.CreateTrackSend(track, bus)
+  end
+  local half = blockSize() // 2
+  addLatencyFx(slow, half)
+  addLatencyFx(bus, 2 * half)
+  addLatencyFx(bus, half)
+  turnOn()
+  waitStates(bus, "01")
+  settle()
+  equal(fxStates(bus), "01", "stable states")
+end
+
+function tests.disables_a_container_as_one_fx()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  local container = addFx(track, "Container")
+  reaper.TrackFX_CopyToTrack(track, 1, track, 0x2000000 + 4 + container + 1, true)
+  equal(reaper.TrackFX_GetCount(track), 2, "fx outside the container")
+  waitFor("container latency", function() return latencyOf(track, 1) == REAFIR_LATENCY end)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+end
+
+function tests.handles_offline_fx()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  reaper.TrackFX_SetOffline(track, 0, true)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+  equal(reaper.TrackFX_GetOffline(track, 0), true, "offline")
+end
+
+function tests.handles_feedback_routing()
+  local a = addMonitoredTrack("a")
+  local b = addTrack("b")
+  reaper.CreateTrackSend(a, b)
+  reaper.CreateTrackSend(b, a)
+  addReaFirs(a, 1)
+  addReaFirs(b, 1)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(b, "0")
+end
+
+function tests.survives_tracks_without_fx()
+  addMonitoredTrack()
+  turnOn()
+  settle()
+  turnOff()
+end
+
+-- Chain PDC mode -------------------------------------------------------------
+
+function tests.restores_chain_pdc_mode_on_toggle_off()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  equal(chainPdcMode(track), "1", "initial mode")
+  limitToOneReaFir()
+  turnOn()
+  waitFor("pdc ignored", function() return chainPdcMode(track) == "2" end)
+  turnOff()
+  equal(chainPdcMode(track), "1", "mode after toggle off")
+end
+
+function tests.restores_users_chain_pdc_mode()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 1)
+  reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", "0")
+  equal(chainPdcMode(track), "0", "initial mode")
+  turnOn()
+  waitFor("pdc ignored", function() return chainPdcMode(track) == "2" end)
+  unmonitor(track)
+  waitFor("users mode back", function() return chainPdcMode(track) ~= "2" end)
+  equal(chainPdcMode(track), "0", "mode after monitoring ends")
+end
+
+function tests.sets_chain_pdc_mode_when_fx_is_added_later()
+  local track = addMonitoredTrack()
+  turnOn()
+  settle()
+  addReaFirs(track, 1)
+  waitFor("pdc ignored", function() return chainPdcMode(track) == "2" end)
+end
+
+function tests.keep_pdc_leaves_chain_pdc_mode_alone()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  addLatencyFx(track, 1)
+  reaper.Llm_SetKeepPdc(true)
+  turnOn()
+  waitStates(track, "10")
+  equal(chainPdcMode(track), "1", "mode")
+end
+
+function tests.keep_pdc_while_running_restores_chain_pdc_mode()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 1)
+  turnOn()
+  waitFor("pdc ignored", function() return chainPdcMode(track) == "2" end)
+  reaper.Llm_SetKeepPdc(true)
+  waitFor("pdc mode back", function() return chainPdcMode(track) == "1" end)
+end
+
+function tests.keep_pdc_rounds_chain_latency_up_to_blocks()
+  local track = addMonitoredTrack()
+  local bus = addTrack("bus")
+  reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
+  reaper.CreateTrackSend(track, bus)
+  addLatencyFx(track, 1)
+  addLatencyFx(track, 1)
+  addLatencyFx(bus, 1)
+  reaper.Llm_SetKeepPdc(true)
+  turnOn()
+  waitStates(bus, "0")
+  equal(fxStates(track), "11", "both share one block")
+end
+
+-- Safe plugins ---------------------------------------------------------------
+
+function tests.user_reenabled_fx_is_safe_until_disabled_again()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  equal(fxStates(track), "11", "states once safe")
+  equal(reaper.Llm_GetSafed(), "1:2", "safe list")
+  setEnabled(track, 1, false)
+  settle()
+  equal(reaper.Llm_GetSafed(), "", "safe list after disabling again")
+  unmonitor(track)
+  waitStates(track, "11")
+end
+
+function tests.fx_without_latency_while_bypassed_can_be_made_safe()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  addLatencyFx(track, 1)
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  equal(fxStates(track), "11", "states once safe")
+end
+
+function tests.leaves_safe_fx_the_user_disabled_while_off_alone()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  turnOff()
+  setEnabled(track, 1, false)
+  turnOn()
+  settle()
+  turnOff()
+  equal(fxStates(track), "10", "states")
+end
+
+function tests.remembers_safe_fx_after_toggle_off_and_on()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  turnOff()
+  equal(renamedName(track, 1), "", "name after toggle off")
+  turnOn()
+  settle()
+  equal(fxStates(track), "11", "states after toggle off and on")
+end
+
+function tests.clear_safe_returns_fx_to_reallm()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  reaper.Llm_SetClearSafe(true)
+  waitStates(track, "10")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+end
+
+function tests.safe_name_protects_fx()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  rename(track, 1, "Keep me")
+  limitToOneReaFir()
+  reaper.Llm_SetSafed("Keep me", true)
+  turnOn()
+  settle()
+  equal(fxStates(track), "11", "states")
+  equal(reaper.Llm_GetSafed(), "1:2|Keep me", "safe list")
+  reaper.Llm_SetSafed("Keep me", false)
+  waitStates(track, "10")
+end
+
+function tests.safe_name_reenables_fx_disabled_earlier()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  rename(track, 1, "Keep me")
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  reaper.Llm_SetSafed("Keep me", true)
+  waitStates(track, "11")
+end
+
+-- Parameter changes ----------------------------------------------------------
+
+function tests.parameter_change_replaces_bypass()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  turnOn()
+  waitFor("val1", function() return reaper.TrackFX_GetParamNormalized(track, fx, 1) == 0.75 end)
+  settle()
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.75, "stable value")
+  equal(fxStates(track), "11", "states")
+  equal(reaper.Llm_GetSafed(), "", "safe list")
+  turnOff()
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after toggle off")
+end
+
+function tests.parameter_change_that_removes_latency_is_stable()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 4096)
+  reaper.Llm_SetParameterChange("reallm_test", 0, 0, 4096 / LATENCY_SLIDER_MAX)
+  turnOn()
+  waitFor("latency removed", function() return latencyOf(track, fx) == 0 end)
+  local changes = 0
+  local previous = 0
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1.5 do
+    local latency = latencyOf(track, fx)
+    if latency ~= previous then changes = changes + 1 end
+    previous = latency
+    coroutine.yield()
+  end
+  equal(changes, 0, "latency changes while monitoring")
+  turnOff()
+  waitFor("latency back", function() return latencyOf(track, fx) == 4096 end)
+end
+
+function tests.applies_every_parameter_change_of_one_fx()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addFx(track, REAFIR)
+  reaper.Llm_SetParameterChange(REAFIR, 3, 0.5, 0.125)
+  reaper.Llm_SetParameterChange(REAFIR, 4, 0.75, 0.25)
+  turnOn()
+  settle()
+  local function near(param, expected)
+    return math.abs(reaper.TrackFX_GetParamNormalized(track, fx, param) - expected) < 0.01
+  end
+  assert(near(3, 0.5), "first parameter")
+  assert(near(4, 0.75), "second parameter")
+end
+
+local function assertParameterChangeCleared(clear)
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  addReaFirs(track, 1)
+  reaper.Llm_SetParameterChange(REAFIR, 4, 0.75, 0.25)
+  clear()
+  turnOn()
+  waitStates(track, "10")
+end
+
+function tests.equal_values_clear_one_parameter_change()
+  assertParameterChangeCleared(function() reaper.Llm_SetParameterChange(REAFIR, 4, 0, 0) end)
+end
+
+function tests.index_minus_666_clears_all_parameter_changes()
+  assertParameterChangeCleared(function() reaper.Llm_SetParameterChange("", -666, 0, 0) end)
+end
+
+function tests.parameter_change_that_lowers_latency_is_stable()
+  local track = addMonitoredTrack()
+  local low, high = 1024, 4096
+  local fx = addLatencyFx(track, high)
+  setLimit(2048)
+  reaper.Llm_SetParameterChange("reallm_test", 0, low / LATENCY_SLIDER_MAX, high / LATENCY_SLIDER_MAX)
+  turnOn()
+  waitFor("lower latency", function() return latencyOf(track, fx) == low end)
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1.5 do
+    equal(latencyOf(track, fx), low, "latency while monitoring")
+    coroutine.yield()
+  end
+  turnOff()
+  waitFor("latency back", function() return latencyOf(track, fx) == high end)
+end
+
+-- Other API ------------------------------------------------------------------
+
+function tests.get_version()
+  local major, minor, patch, _, commit = reaper.Llm_GetVersion()
+  assert(major + minor + patch > 0, "version is zero")
+  assert(#commit >= 7, "commit: " .. tostring(commit))
+end
+
+function tests.get_paths()
+  local source = addMonitoredTrack("source")
+  local bus = addTrack("bus")
+  reaper.CreateTrackSend(source, bus)
+  addReaFirs(source, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(source, "10")
+  local function sorted(text)
+    local paths = {}
+    for path in text:gmatch("[^;]+") do paths[#paths + 1] = path end
+    table.sort(paths)
+    return table.concat(paths, ";")
+  end
+  equal(sorted(reaper.Llm_GetPaths(false, nil, nil)), "1,-1;1,2,-1", "all paths")
+  equal(reaper.Llm_GetPaths(false, source, bus), "1,2", "between two tracks")
+  equal(reaper.Llm_GetPaths(true, source, bus), "1:2,2", "with fx")
+end
+
+function tests.get_paths_after_tracks_are_deleted()
+  for _ = 1, 20 do addMonitoredTrack() end
+  turnOn()
+  settle()
+  turnOff()
+  for _ = 1, 20 do reaper.DeleteTrack(reaper.GetTrack(0, 0)) end
+  sleep(0.2)
+  equal(reaper.Llm_GetPaths(false, nil, nil), "", "paths")
+end
+
+function tests.monitoring_fx_follow_the_setting()
+  addMonitoredTrack()
+  local master = reaper.GetMasterTrack(0)
+  local fx = reaper.TrackFX_AddByName(master, REAFIR, true, -1)
+  assert(fx >= 0, "cannot add monitoring fx")
+  fx = fx % 0x1000000 + 0x1000000
+  setLimit(1)
+  turnOn()
+  settle()
+  equal(enabled(master, fx), true, "enabled by default")
+  reaper.Llm_SetMonitoringFX(true)
+  waitFor("monitoring fx disabled", function() return not enabled(master, fx) end)
+  reaper.Llm_SetMonitoringFX(false)
+  waitFor("monitoring fx restored", function() return enabled(master, fx) end)
+end
+
+-- Robustness -----------------------------------------------------------------
+
+function tests.toggle_off_restores_fx_while_audio_is_stopped()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  reaper.Audio_Quit()
+  waitFor("audio stopped", function() return reaper.Audio_IsRunning() == 0 end)
+  turnOff()
+  local states = fxStates(track)
+  reaper.Audio_Init()
+  equal(states, "11", "states")
+end
+
+function tests.leaves_automation_override_alone()
+  local tracks = {}
+  for i = 1, 4 do
+    tracks[i] = addMonitoredTrack()
+    addReaFirs(tracks[i], 10)
+  end
+  limitToOneReaFir()
+  equal(reaper.GetGlobalAutomationOverride(), AUTOMATION_OVERRIDE_NONE, "initial override")
+  turnOn()
+  local seen = {}
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 2 do
+    seen[reaper.GetGlobalAutomationOverride()] = true
+    coroutine.yield()
+  end
+  equal(fxStates(tracks[4]), "1000000000", "states")
+  equal(seen[6], nil, "override visible between cycles")
+end
+
+function tests.does_not_dirty_an_idle_project()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  local before = reaper.GetProjectStateChangeCount(0)
+  settle()
+  equal(reaper.GetProjectStateChangeCount(0), before, "project state change count")
+  saveProject("idle")
+  settle()
+  equal(reaper.IsProjectDirty(0), 0, "dirty after saving")
+end
+
+function tests.survives_deleting_tracks_while_running()
+  local bus = addTrack("bus")
+  for _ = 1, 60 do
+    local track = addMonitoredTrack()
+    reaper.CreateTrackSend(track, bus)
+    addReaFirs(track, 2)
+  end
+  limitToOneReaFir()
+  turnOn()
+  for round = 1, 60 do
+    reaper.DeleteTrack(reaper.GetTrack(0, round % reaper.CountTracks(0)))
+    sleep(0.05)
+  end
+  settle()
+  turnOff()
+  for i = 0, reaper.CountTracks(0) - 1 do
+    assert(not fxStates(reaper.GetTrack(0, i)):find("0"), "disabled fx left on track " .. i + 1)
+  end
+end
+
+function tests.survives_moving_and_deleting_fx_while_running()
+  local tracks = {}
+  for i = 1, 20 do
+    tracks[i] = addMonitoredTrack()
+    addReaFirs(tracks[i], 3)
+  end
+  limitToOneReaFir()
+  turnOn()
+  for round = 0, 99 do
+    local track = tracks[round % 20 + 1]
+    reaper.TrackFX_CopyToTrack(track, reaper.TrackFX_GetCount(track) - 1, track, 0, true)
+    if round % 5 == 0 and reaper.TrackFX_GetCount(track) > 1 then reaper.TrackFX_Delete(track, 0) end
+    coroutine.yield()
+  end
+  settle()
+  turnOff()
+  for i, track in ipairs(tracks) do
+    assert(not fxStates(track):find("0"), "disabled fx left on track " .. i)
+  end
+end
+
+-- Project tabs ---------------------------------------------------------------
+
+local NEW_PROJECT_TAB = 40859
+local CLOSE_PROJECT_TAB = 40860
+
+function tests.toggle_off_restores_other_project_tabs()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  reaper.Main_OnCommand(NEW_PROJECT_TAB, 0)
+  addMonitoredTrack()
+  settle()
+  turnOff()
+  equal(fxStates(track), "11", "states in the first tab")
+  equal(chainPdcMode(track), "1", "mode in the first tab")
+end
+
+function tests.survives_closing_a_project_tab()
+  reaper.Main_OnCommand(NEW_PROJECT_TAB, 0)
+  for _ = 1, 10 do addReaFirs(addMonitoredTrack(), 2) end
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  local closing = reaper.EnumProjects(-1)
+  saveProject("closing")
+  reaper.Main_OnCommand(CLOSE_PROJECT_TAB, 0)
+  assert(reaper.EnumProjects(-1) ~= closing, "the tab is still open")
+  for _ = 1, 10 do addReaFirs(addMonitoredTrack(), 2) end
+  settle()
+  equal(fxStates(reaper.GetTrack(0, 0)), "10", "states in the remaining tab")
+  turnOff()
+end
+
+function tests.restores_fx_of_a_project_saved_while_on()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  local file = saveProject("saved_while_on")
+  turnOff()
+  reaper.Main_openProject("noprompt:" .. file)
+  settle()
+  track = reaper.GetTrack(0, 0)
+  equal(fxStates(track), "10", "states as saved")
+  turnOn()
+  unmonitor(track)
+  waitStates(track, "11")
+  waitFor("pdc mode back", function() return chainPdcMode(track) == "1" end)
+end
+
+-- Runner ---------------------------------------------------------------------
+
+local function write(path, text)
+  local file = assert(io.open(path, "w"))
+  file:write(text)
+  file:close()
+end
+
+if os.getenv("REALLM_TEST_LIST") then
+  local names = {}
+  for name in pairs(tests) do names[#names + 1] = name end
+  table.sort(names)
+  write(os.getenv("REALLM_TEST_LIST"), table.concat(names, "\n"))
+  return
+end
+
+local resultFile = os.getenv("REALLM_TEST_RESULT")
+local test = coroutine.create(function()
+  assert(COMMAND ~= 0, "the ReaLlm action is not registered")
+  reaper.SetMediaTrackInfo_Value(reaper.GetMasterTrack(0), "D_VOL", 0)
+  reaper.Audio_Init()
+  waitFor("audio device", function() return reaper.Audio_IsRunning() == 1 end, 10)
+  sleep(0.3)
+  tests[os.getenv("REALLM_TEST_NAME")]()
+end)
+
+local function run()
+  local ok, message = coroutine.resume(test)
+  if not ok then return write(resultFile, "FAIL " .. tostring(message)) end
+  if coroutine.status(test) == "dead" then return write(resultFile, "PASS") end
+  reaper.defer(run)
+end
+run()
