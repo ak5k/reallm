@@ -172,6 +172,13 @@ if(UNIX AND NOT APPLE)
     set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${_pkg_homepage}")
     set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${_pkg_description_long}")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    # CPack labels packages with the build machine's architecture, which is wrong for ARM cross
+    # builds. The i686 build is right as amd64: it uses the 32-bit libraries of a 64-bit system.
+    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "armv7l")
+        set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "armhf")
+    elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+        set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
+    endif()
     # TODO/FIXME: Override CPACK_PACKAGING_INSTALL_PREFIX for system-wide installs,
     # e.g.: cmake -DCPACK_PACKAGING_INSTALL_PREFIX=/usr/lib/REAPER ...
     # Defaults to CMAKE_INSTALL_PREFIX if not set.
