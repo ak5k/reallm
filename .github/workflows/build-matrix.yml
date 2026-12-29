@@ -41,17 +41,21 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # The Linux plugins run on this Ubuntu version and newer.
+    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: linux-x86_64
             os: ubuntu-latest
+            container: ubuntu:20.04
             platform: linux
             arch: x86_64
             skip_tests: false
           - name: linux-i686
             os: ubuntu-latest
+            container: ubuntu:20.04
             platform: linux
             arch: i686
             cross_compiler: g++-multilib
@@ -59,6 +63,7 @@ jobs:
             skip_tests: true
           - name: linux-armv7l
             os: ubuntu-latest
+            container: ubuntu:20.04
             platform: linux
             arch: armv7l
             cross_compiler: g++-arm-linux-gnueabihf
@@ -66,6 +71,7 @@ jobs:
             skip_tests: true
           - name: linux-aarch64
             os: ubuntu-26.04-arm
+            container: ubuntu:20.04
             platform: linux
             arch: aarch64
             skip_tests: false
@@ -101,6 +107,23 @@ jobs:
       ARCH: ${{ matrix.arch }}
 
     steps:
+      # Has to run before the checkout, which needs git to fetch the tags.
+      - name: Setup Linux container
+        if: matrix.container
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl g++ git make ${{ matrix.cross_compiler }}
+          # Ubuntu 20.04's own CMake is too old.
+          curl -fsSL "https://github.com/Kitware/CMake/releases/download/v4.0.3/cmake-4.0.3-linux-$(uname -m).tar.gz" |
+            tar -xz -C /opt
+          echo "/opt/cmake-4.0.3-linux-$(uname -m)/bin" >> "$GITHUB_PATH"
+          # Another user owns the checkout, and CMake reads the version with git.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Checkout (default ref)
         if: inputs.checkout_ref == ''
         uses: actions/checkout@v7
@@ -120,16 +143,14 @@ jobs:
             build/_deps
             build/${{ inputs.windows_preset }}/_deps
           key: >-
-            ${{ inputs.cache_key_prefix }}${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
+            ${{ inputs.cache_key_prefix }}${{ matrix.container || runner.os }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
 
-      - name: Setup Linux cross compiler
+      - name: Select Linux cross toolchain
         if: matrix.cross_compiler
         shell: bash
         run: |
           set -euo pipefail
 
-          sudo apt-get update
-          sudo apt-get install -y "${{ matrix.cross_compiler }}"
           {
             echo "TOOLCHAIN=${GITHUB_WORKSPACE}/cmake/linux-cross.cmake"
             echo "TOOLCHAIN_PREFIX=${{ matrix.toolchain_prefix }}"
