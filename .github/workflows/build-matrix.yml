@@ -185,6 +185,17 @@ jobs:
         shell: pwsh
         run: cmake --build --preset ${{ inputs.windows_preset }}
 
+      - name: Check that the plugin runs on CPUs without AVX
+        if: matrix.arch == 'x86_64' && matrix.platform == 'linux' || matrix.arch == 'i686'
+        shell: bash
+        run: |
+          set -euo pipefail
+          disassembly="$(objdump -d --no-show-raw-insn build/*.so)"
+          if grep -m 5 -E ':\s+v[a-z]' <<< "$disassembly"; then
+            echo "::error::The plugin contains AVX instructions, which crash REAPER on older CPUs."
+            exit 1
+          fi
+
       - name: Test Unix
         if: runner.os != 'Windows' && inputs.run_tests && !matrix.skip_tests
         shell: bash

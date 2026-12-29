@@ -181,3 +181,9 @@ if(NOT MSVC)
         PUBLIC -fsigned-char -fstack-protector-strong -fdiagnostics-color
     )
 endif()
+
+# Compilers from Ubuntu's amd64v3 packages, as on GitHub's runners, target CPUs
+# with AVX2 by default. REAPER also runs on older CPUs.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH_NAME STREQUAL "x86_64")
+    target_compile_options(${PROJECT_NAME}_lib PUBLIC -march=x86-64)
+endif()
