@@ -48,6 +48,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(TrackFX_GetFXGUID),
         REQUIRED_API(TrackFX_GetFXName),
         REQUIRED_API(TrackFX_GetNamedConfigParm),
+        REQUIRED_API(TrackFX_GetParamNormalized),
         REQUIRED_API(TrackFX_GetRecCount),
         REQUIRED_API(TrackFX_SetEnabled),
         REQUIRED_API(TrackFX_SetNamedConfigParm),

@@ -198,6 +198,35 @@ static std::string DescribeParameterChanges(const std::string& fxName)
     return text;
 }
 
+static std::vector<ParameterChange> ParseParameterChanges(const std::string& text)
+{
+    std::vector<ParameterChange> changes;
+    for (const std::string& entry : Split(text, '|'))
+    {
+        std::vector<std::string> fields = Split(entry, ':');
+        if (fields.size() != 3)
+            continue;
+        ParameterChange change = {};
+        change.parameterIndex = (int)strtol(fields[0].c_str(), nullptr, 10);
+        change.val1 = strtod(fields[1].c_str(), nullptr);
+        change.val2 = strtod(fields[2].c_str(), nullptr);
+        changes.push_back(change);
+    }
+    return changes;
+}
+
+// Plugins may round the values, so look for the nearest one.
+static bool HasOriginalValues(const Fx& fx, const std::string& activeChanges)
+{
+    for (const ParameterChange& change : ParseParameterChanges(activeChanges))
+    {
+        double value = TrackFX_GetParamNormalized(fx.track, fx.index, change.parameterIndex);
+        if (std::abs(value - change.val1) < std::abs(value - change.val2))
+            return false;
+    }
+    return true;
+}
+
 static void LoadFxEntry(const std::vector<std::string>& fields, Fx* fx)
 {
     bool hasPrefix = StartsWith(fx->name, DISABLED_PREFIX);
@@ -211,6 +240,8 @@ static void LoadFxEntry(const std::vector<std::string>& fields, Fx* fx)
         activeChanges = fields.size() > 4 ? fields[4] : DescribeParameterChanges(fx->name);
         if (activeChanges.empty())
             return; // an older version did not save the original values
+        if (!fx->enabled && HasOriginalValues(*fx, activeChanges))
+            activeChanges.clear(); // an undo brought back the bypass that they had replaced
     }
 
     // While it is disabled, the prefix shows whether the user can have removed it.
@@ -538,15 +569,9 @@ static void RemovePrefix(Fx* fx)
 
 static void ApplyParameterChanges(Fx* fx, bool disable)
 {
-    for (const std::string& change : Split(fx->activeChanges, '|'))
-    {
-        std::vector<std::string> fields = Split(change, ':');
-        if (fields.size() != 3)
-            continue;
-        int parameterIndex = (int)strtol(fields[0].c_str(), nullptr, 10);
-        double value = strtod(fields[disable ? 1 : 2].c_str(), nullptr);
-        TrackFX_SetParamNormalized(fx->track, fx->index, parameterIndex, value);
-    }
+    for (const ParameterChange& change : ParseParameterChanges(fx->activeChanges))
+        TrackFX_SetParamNormalized(fx->track, fx->index, change.parameterIndex,
+                                   disable ? change.val1 : change.val2);
 }
 
 static void DisableFx(Fx* fx)
@@ -557,6 +582,8 @@ static void DisableFx(Fx* fx)
         TrackFX_SetEnabled(fx->track, fx->index, false);
     else
         ApplyParameterChanges(fx, true);
+    if (!fx->activeChanges.empty() && !fx->enabled)
+        TrackFX_SetEnabled(fx->track, fx->index, true); // the changes replace an earlier bypass
     AddPrefix(fx);
     // REAPER before 6.79 cannot rename fx.
     fx->renamed = StartsWith(GetFxConfig(fx->track, fx->index, "renamed_name"), DISABLED_PREFIX);
@@ -586,7 +613,9 @@ static void ChooseFxActions(Project* project, bool monitoring)
                 fx.action = FX_REMOVE_PREFIX;
             continue;
         }
-        if (fx.overLimit && !fx.controlled)
+        bool canReplaceBypass = fx.controlled && !fx.enabled && fx.activeChanges.empty() &&
+                                !DescribeParameterChanges(fx.name).empty();
+        if (fx.overLimit && (!fx.controlled || canReplaceBypass))
             fx.action = FX_DISABLE;
         else if (fx.controlled && !fx.safe && !fx.overLimit)
             fx.action = FX_RESTORE;

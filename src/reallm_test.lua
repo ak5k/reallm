@@ -1243,6 +1243,87 @@ function tests.setting_the_same_parameter_change_again_changes_nothing()
   end
 end
 
+-- An fx that ReaLlm bypassed before the script set a parameter change for it.
+local function replaceBypass()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  reaper.TrackFX_SetParamNormalized(track, fx, 1, 0.25)
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  waitStates(track, "11")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.75, "value")
+  settle()
+  return track, fx
+end
+
+function tests.parameter_change_replaces_an_earlier_bypass()
+  local track, fx = replaceBypass()
+  local before = reaper.GetProjectStateChangeCount(0)
+  settle()
+  equal(reaper.GetProjectStateChangeCount(0), before, "project state change count")
+  equal(fxStates(track), "11", "stable states")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.75, "stable value")
+  equal(renamedName(track, fx):sub(1, 4), "llm ", "prefix")
+  equal(reaper.Llm_GetSafed(), "", "safe list")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after toggle off")
+  equal(renamedName(track, fx), "", "name after toggle off")
+end
+
+function tests.undoing_a_replaced_bypass_keeps_the_fx_restorable()
+  local track, fx = replaceBypass()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(fxStates(track), "10", "states after undo")
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after toggle off")
+end
+
+function tests.user_bypass_of_a_changed_fx_is_kept()
+  local track, fx = replaceBypass()
+  setEnabled(track, fx, false)
+  settle()
+  equal(fxStates(track), "10", "states")
+  turnOff()
+  equal(fxStates(track), "10", "states after toggle off")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after toggle off")
+end
+
+function tests.parameter_change_leaves_a_safe_fx_alone()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addLatencyFx(track, 100)
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, fx, true)
+  settle()
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  settle()
+  equal(fxStates(track), "11", "states")
+  equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0, "value")
+  equal(reaper.Llm_GetSafed(), "1:2", "safe list")
+end
+
+function tests.parameter_change_leaves_an_undone_fx_alone()
+  armWithUndo(function(track) addLatencyFx(track, 4096) end)
+  reaper.Undo_DoUndo2(0)
+  settle()
+  settle()
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  settle()
+  local track = reaper.GetTrack(0, 0)
+  equal(fxStates(track), "11", "states")
+  equal(reaper.TrackFX_GetParamNormalized(track, 1, 1), 0, "value")
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+end
+
 -- Other API ------------------------------------------------------------------
 
 function tests.get_version()
