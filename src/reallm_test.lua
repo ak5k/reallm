@@ -694,6 +694,61 @@ function tests.leaves_safe_fx_the_user_disabled_while_off_alone()
   equal(fxStates(track), "10", "states")
 end
 
+-- Reopens a project that was saved while ReaLlm was on and had a safe second fx.
+local function reopenWithSafeFx(name)
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  setEnabled(track, 1, true)
+  settle()
+  local file = saveProject(name)
+  turnOff()
+  reaper.Main_openProject("noprompt:" .. file)
+  settle()
+  equal(fxStates(reaper.GetTrack(0, 0)), "11", "states as saved")
+end
+
+function tests.leaves_safe_fx_the_user_disabled_after_reopening_alone()
+  reopenWithSafeFx("safe_reopened")
+  local track = reaper.GetTrack(0, 0)
+  setEnabled(track, 1, false)
+  turnOn()
+  settle()
+  turnOff()
+  equal(fxStates(track), "10", "states")
+  equal(renamedName(track, 1), "", "name")
+end
+
+function tests.leaves_safe_fx_the_user_disabled_in_another_tab_alone()
+  local NEW_PROJECT_TAB, NEXT_PROJECT_TAB = 40859, 40861
+  reopenWithSafeFx("safe_in_a_tab")
+  local track = reaper.GetTrack(0, 0)
+  setEnabled(track, 1, false)
+  reaper.Main_OnCommand(NEW_PROJECT_TAB, 0)
+  turnOn()
+  settle()
+  reaper.Main_OnCommand(NEXT_PROJECT_TAB, 0)
+  equal(reaper.GetTrack(0, 0), track, "track of the first tab")
+  settle()
+  turnOff()
+  equal(fxStates(track), "10", "states")
+end
+
+function tests.safe_fx_of_a_reopened_project_can_be_handed_back()
+  reopenWithSafeFx("safe_handed_back")
+  local track = reaper.GetTrack(0, 0)
+  turnOn()
+  settle()
+  equal(fxStates(track), "11", "states")
+  setEnabled(track, 1, false)
+  settle()
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
+end
+
 function tests.remembers_safe_fx_after_toggle_off_and_on()
   local track = addMonitoredTrack()
   addReaFirs(track, 2)

@@ -57,6 +57,9 @@ static bool isOn{false};
 static bool isFirstCycle{false}; // after the user turned ReaLlm on
 static double reaperVersion{0};
 
+// Projects that have had a cycle since the last toggle. Only compared, since they can be closed.
+static std::unordered_set<ReaProject*> startedProjects;
+
 static double pdcFactor{1.0};
 static bool includeMonitoringFx{false};
 static bool keepPdc{false};
@@ -230,11 +233,13 @@ static bool HasOriginalValues(const Fx& fx, const std::string& activeChanges)
     return true;
 }
 
-static void LoadFxEntry(const std::vector<std::string>& fields, Fx* fx)
+static void LoadFxEntry(const std::vector<std::string>& fields, bool isStarted, Fx* fx)
 {
     bool hasPrefix = StartsWith(fx->name, DISABLED_PREFIX);
     const std::string& state = fields[1];
-    if (state == SAVED_KEPT && !fx->enabled)
+    // A project that was saved while ReaLlm was on can be opened again while it is off.
+    bool isKept = state == SAVED_KEPT || (state == SAVED_SAFE && !isStarted);
+    if (isKept && !fx->enabled)
         return; // the user disabled it while ReaLlm was off
 
     std::string activeChanges;
@@ -276,12 +281,13 @@ static void LoadFxState(Project* project)
             entries[fields[0]] = fields;
     }
 
+    bool isStarted = startedProjects.count(project->handle) > 0;
     for (Fx& fx : project->fxs)
     {
         auto entry = entries.find(fx.guid);
         if (entry != entries.end())
         {
-            LoadFxEntry(entry->second, &fx);
+            LoadFxEntry(entry->second, isStarted, &fx);
         }
         else if (StartsWith(fx.name, DISABLED_PREFIX))
         {
@@ -738,6 +744,7 @@ static void RunCycle()
     isFirstCycle = false;
     ApplyFxActions(&project);
     SaveFxState(&project, true);
+    startedProjects.insert(project.handle);
 }
 
 // Needs no audio device, since the user can turn ReaLlm off while audio is stopped.
@@ -775,6 +782,7 @@ static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int 
         return false;
 
     isOn = !isOn;
+    startedProjects.clear();
     if (isOn)
     {
         isFirstCycle = true;
