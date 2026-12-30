@@ -1364,6 +1364,42 @@ function tests.undo_while_off_restores_the_master_track_and_containers()
   equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
 end
 
+function tests.undo_while_off_keeps_the_rest_of_the_track()
+  local bus = addTrack("<bus> BYPASS 1")
+  local source = addTrackInto(bus, "source")
+  for _, track in ipairs { bus, source } do addReaFirs(track, 2) end
+  local item = reaper.AddMediaItemToTrack(bus)
+  reaper.SetMediaItemInfo_Value(item, "D_LENGTH", 1)
+  local take = reaper.AddTakeToMediaItem(item)
+  reaper.TakeFX_AddByName(take, REAFIR, -1)
+  reaper.TakeFX_SetEnabled(take, 0, false)
+  local envelope = reaper.GetFXEnvelope(bus, 1, 3, true)
+  reaper.InsertEnvelopePoint(envelope, 0.5, 0.25, 0, 0, false, false)
+  reaper.TrackFX_Show(bus, 0, 3)
+  limitToOneReaFir()
+  userEdit("setup", function() end)
+  turnOn()
+  userEdit("arm", function() monitor(source) end)
+  waitStates(source, "10")
+  waitStates(bus, "00")
+  settle()
+  turnOff()
+  settle()
+  local function trackState()
+    local _, state = reaper.GetTrackStateChunk(bus, "", false)
+    -- When REAPER loads a state, it adds this default line and rounds values of plugins.
+    return state:gsub("LANEREC[^\n]*\n", ""):gsub("\n[%w+/=]+%f[\n]", "")
+  end
+  local before = trackState()
+  assert(before:find("AUXRECV") and before:find("<ITEM") and before:find("<PARMENV"), before)
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(trackState(), before, "state of the bus")
+  equal(fxStates(bus) .. fxStates(source), "1111", "states")
+  equal(reaper.TrackFX_GetOpen(bus, 0), true, "open fx window")
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+end
+
 function tests.undo_while_off_restores_a_project_tab_once_it_is_current()
   local NEW_PROJECT_TAB, NEXT_PROJECT_TAB = 40859, 40861
   armWithUndo()
