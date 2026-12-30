@@ -1502,6 +1502,29 @@ function tests.parameter_change_leaves_an_undone_fx_alone()
   equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
 end
 
+function tests.setting_one_of_several_active_changes_again_changes_nothing()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  local fx = addFx(track, REAFIR)
+  local function value() return reaper.TrackFX_GetParamNormalized(track, fx, 3) end
+  local function setFirst() reaper.Llm_SetParameterChange(REAFIR, 3, 0.5, 0.125) end
+  setFirst()
+  reaper.Llm_SetParameterChange(REAFIR, 4, 0.75, 0.25)
+  turnOn()
+  waitFor("val1", function() return math.abs(value() - 0.5) < 0.01 end)
+  settle()
+  settle()
+  local active = value()
+  local before = reaper.GetProjectStateChangeCount(0)
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1.5 do
+    setFirst()
+    equal(value(), active, "value")
+    coroutine.yield()
+  end
+  equal(reaper.GetProjectStateChangeCount(0), before, "project state change count")
+end
+
 -- Other API ------------------------------------------------------------------
 
 function tests.get_version()

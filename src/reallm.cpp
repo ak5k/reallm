@@ -866,10 +866,18 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
         return;
     }
 
-    for (int i = (int)parameterChanges.size() - 1; i >= 0; i--)
-        if (parameterChanges[i].fxName == fxName &&
-            parameterChanges[i].parameterIndex == parameterIndex)
+    for (int i = 0; i < (int)parameterChanges.size(); i++)
+    {
+        ParameterChange& change = parameterChanges[i];
+        if (change.fxName != fxName || change.parameterIndex != parameterIndex)
+            continue;
+        // Keep its place, since fx whose changes read differently get the original values first.
+        change.val1 = val1;
+        change.val2 = val2;
+        if (val1 == val2)
             parameterChanges.erase(parameterChanges.begin() + i);
+        return;
+    }
     if (val1 != val2)
         parameterChanges.push_back(ParameterChange{fxName, parameterIndex, val1, val2});
 }
