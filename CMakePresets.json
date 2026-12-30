@@ -1,15 +1,15 @@
 {
     "version": 3,
     "cmakeMinimumRequired": {
-        "major": 3,
-        "minor": 15,
+        "major": 4,
+        "minor": 0,
         "patch": 0
     },
     "configurePresets": [
         {
             "name": "base",
             "hidden": true,
-            "binaryDir": "${sourceDir}/build",
+            "binaryDir": "${sourceDir}/build/${presetName}",
             "cacheVariables": {
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
             }
@@ -19,7 +19,6 @@
             "displayName": "Windows MSVC x64",
             "hidden": true,
             "inherits": "base",
-            "binaryDir": "${sourceDir}/build/windows-msvc-vs",
             "condition": {
                 "type": "equals",
                 "lhs": "${hostSystemName}",
@@ -29,14 +28,12 @@
         {
             "name": "windows-msvc-debug",
             "displayName": "Windows MSVC x64 Debug",
-            "inherits": "windows-msvc",
-            "binaryDir": "${sourceDir}/build/windows-msvc-debug"
+            "inherits": "windows-msvc"
         },
         {
             "name": "windows-msvc-release",
             "displayName": "Windows MSVC x64 Release",
-            "inherits": "windows-msvc",
-            "binaryDir": "${sourceDir}/build/windows-msvc-release"
+            "inherits": "windows-msvc"
         },
         {
             "name": "windows-msvc-ninja",
@@ -44,7 +41,6 @@
             "hidden": true,
             "inherits": "base",
             "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build/windows-msvc-ninja",
             "condition": {
                 "type": "equals",
                 "lhs": "${hostSystemName}",
@@ -55,7 +51,6 @@
             "name": "windows-msvc-ninja-debug",
             "displayName": "Windows MSVC Ninja x64 Debug",
             "inherits": "windows-msvc-ninja",
-            "binaryDir": "${sourceDir}/build/windows-msvc-ninja-debug",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
@@ -64,7 +59,6 @@
             "name": "windows-msvc-ninja-release",
             "displayName": "Windows MSVC Ninja x64 Release",
             "inherits": "windows-msvc-ninja",
-            "binaryDir": "${sourceDir}/build/windows-msvc-ninja-release",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
@@ -72,6 +66,7 @@
         {
             "name": "linux-clang",
             "displayName": "Linux LLVM Clang",
+            "hidden": true,
             "inherits": "base",
             "generator": "Ninja",
             "condition": {
@@ -88,7 +83,6 @@
             "name": "linux-clang-debug",
             "displayName": "Linux LLVM Clang Debug",
             "inherits": "linux-clang",
-            "binaryDir": "${sourceDir}/build/linux-clang-debug",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
@@ -97,7 +91,6 @@
             "name": "linux-clang-release",
             "displayName": "Linux LLVM Clang Release",
             "inherits": "linux-clang",
-            "binaryDir": "${sourceDir}/build/linux-clang-release",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
@@ -105,6 +98,7 @@
         {
             "name": "macos-clang",
             "displayName": "macOS Clang",
+            "hidden": true,
             "inherits": "base",
             "generator": "Ninja",
             "condition": {
@@ -121,7 +115,6 @@
             "name": "macos-clang-debug",
             "displayName": "macOS Clang Debug",
             "inherits": "macos-clang",
-            "binaryDir": "${sourceDir}/build/macos-clang-debug",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
@@ -130,7 +123,6 @@
             "name": "macos-clang-release",
             "displayName": "macOS Clang Release",
             "inherits": "macos-clang",
-            "binaryDir": "${sourceDir}/build/macos-clang-release",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
