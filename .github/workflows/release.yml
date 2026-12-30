@@ -231,7 +231,6 @@ jobs:
           path: release-artifacts
 
       - name: Upload artifacts to release
-        if: needs.prepare-release.outputs.is_update == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
@@ -239,23 +238,7 @@ jobs:
           generate_release_notes: false
           files: |
             release-artifacts/**/*.dll
-            release-artifacts/**/*.pdb
             release-artifacts/**/*.so
             release-artifacts/**/*.dylib
-          fail_on_unmatched_files: false
-          overwrite_files: true
-
-      - name: Upload artifacts to new release
-        if: needs.prepare-release.outputs.is_update != 'true'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.prepare-release.outputs.tag }}
-          draft: true
-          generate_release_notes: false
-          files: |
-            release-artifacts/**/*.dll
-            release-artifacts/**/*.pdb
-            release-artifacts/**/*.so
-            release-artifacts/**/*.dylib
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           overwrite_files: true
