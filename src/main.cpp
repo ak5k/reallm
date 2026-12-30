@@ -27,6 +27,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
     const ApiFunc funcs[]{
         REQUIRED_API(Audio_IsRunning),
         REQUIRED_API(GetAppVersion),
+        OPTIONAL_API(GetAudioDeviceInfo),
         REQUIRED_API(GetInputOutputLatency),
         REQUIRED_API(GetGlobalAutomationOverride),
         REQUIRED_API(GetMasterTrack),

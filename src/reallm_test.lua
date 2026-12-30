@@ -122,10 +122,8 @@ local function chainPdcMode(track)
 end
 
 local function blockSize()
-  local input, output = reaper.GetInputOutputLatency()
-  local size = 1
-  while size * 2 <= math.max(input, output) do size = size * 2 end
-  return size
+  local _, size = reaper.GetAudioDeviceInfo("BSIZE")
+  return math.tointeger(size)
 end
 
 local function setLimit(samples) reaper.Llm_SetPdcLimit(samples / blockSize()) end

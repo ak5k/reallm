@@ -428,9 +428,19 @@ static ReaProject* GetCurrentProject()
 
 // Latency ---------------------------------------------------------------------------------------
 
-// Largest power of two that fits in the audio device latency, or 0 without a device.
+// Buffer size of the audio device in samples, or 0 without a device.
 static int GetBlockSize()
 {
+    char bufferSize[64] = "";
+    if (GetAudioDeviceInfo && GetAudioDeviceInfo("BSIZE", bufferSize, sizeof(bufferSize)))
+    {
+        int size = (int)strtol(bufferSize, nullptr, 10);
+        if (size > 0)
+            return size;
+    }
+
+    // Older REAPER versions and some devices do not tell it. Take the largest power of two that
+    // fits in the latency, which can hold several buffers.
     int input = 0;
     int output = 0;
     GetInputOutputLatency(&input, &output);
