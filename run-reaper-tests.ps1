@@ -26,24 +26,28 @@ Copy-Item (Join-Path $PSScriptRoot 'src/reallm_test.jsfx') (Join-Path $ReaperDir
 $workDir = Join-Path ([IO.Path]::GetTempPath()) "reallm-tests-$PID"
 New-Item -ItemType Directory $workDir | Out-Null
 $monitoringFx = Join-Path $ReaperDir 'reaper-hwoutfx.ini'
-$savedMonitoringFx = Join-Path $workDir 'reaper-hwoutfx.ini'
-if (Test-Path $monitoringFx) {
+# Still there from an earlier run when that run was killed; then it is the file to put back.
+$savedMonitoringFx = "$monitoringFx.saved"
+if ((Test-Path $monitoringFx) -and -not (Test-Path $savedMonitoringFx)) {
     Move-Item $monitoringFx $savedMonitoringFx
 }
 
-# REAPER keeps the monitoring FX that a test adds. When it is ended while it loads them, it also asks at
-# the next start whether to load them offline.
-function Clear-MonitoringFx {
-    Remove-Item $monitoringFx -ErrorAction Ignore
-    $text = Get-Content -Raw -Encoding latin1 $config # keeps every byte
+# When REAPER was ended while it loaded monitoring FX, it asks at the next start whether to load them offline.
+function Clear-MonitoringFxFailure {
+    $text = [Text.Encoding]::Latin1.GetString((Get-Content -Raw -AsByteStream $config)) # keeps every byte
     if ($text -match '(?m)^hwfx_failed=1') {
-        $text -replace '(?m)^hwfx_failed=1', 'hwfx_failed=0' | Set-Content -NoNewline -Encoding latin1 $config
+        $text = $text -replace '(?m)^hwfx_failed=1', 'hwfx_failed=0'
+        Set-Content -AsByteStream -Path $config -Value ([Text.Encoding]::Latin1.GetBytes($text))
     }
 }
 
 # Runs the script until it writes $OutputFile, then ends that REAPER without saving its config.
 function Invoke-Reaper([string] $OutputFile, [int] $TimeoutSeconds) {
-    Clear-MonitoringFx
+    # REAPER keeps the monitoring FX that a test adds.
+    if (Test-Path $monitoringFx) {
+        Remove-Item $monitoringFx
+    }
+    Clear-MonitoringFxFailure
     $arguments = '-newinst', '-nosplash', '-cfgfile', "`"$config`"", "`"$script`""
     $process = Start-Process $reaper -ArgumentList $arguments -WorkingDirectory $ReaperDir -PassThru
     try {
@@ -89,10 +93,12 @@ try {
     Write-Output "$($selected.Count - $failed) of $($selected.Count) passed"
 } finally {
     $env:REALLM_TEST_DIR = $env:REALLM_TEST_LIST = $env:REALLM_TEST_NAME = $env:REALLM_TEST_RESULT = $null
-    Clear-MonitoringFx
     if (Test-Path $savedMonitoringFx) {
-        Move-Item $savedMonitoringFx $monitoringFx
+        Move-Item -Force $savedMonitoringFx $monitoringFx
+    } elseif (Test-Path $monitoringFx) {
+        Remove-Item $monitoringFx
     }
+    Clear-MonitoringFxFailure
     Remove-Item -Recurse -Force $workDir
 }
 exit [int]($failed -gt 0)
