@@ -7,7 +7,7 @@ Cubase/Logic style low latency monitoring mode for REAPER. While enabled, restri
 Use `ReaLlm: REAPER Low latency monitoring` REAPER action list toggle to enable/disable low latency monitoring. Or map a toolbar, keyboard and/or MIDI shortcut for the action.
 
 - Every track on a monitored route, including buses and the master, ignores PDC while monitored, unless a script calls `Llm_SetKeepPdc(true)`.
-- Plugins that ReaLlm bypasses are renamed to `llm <name>`, and its changes appear as `ReaLlm` undo steps.
+- Plugins that ReaLlm bypasses are renamed to `llm <name>`, and its changes appear as `ReaLlm` undo steps. An undo while ReaLlm is off keeps the plugins enabled, but can bring back a value set with `Llm_SetParameterChange`; turn ReaLlm on and off once to restore it.
 - A plugin that its bypass envelope keeps enabled becomes 'safed', so it stays on even over the limit.
 - ReaLlm is always off when REAPER starts. Turn it off before saving, rendering, or sharing a project. After reopening a project that was saved while it was on, turn it on and off once to restore the plugins.
 
@@ -39,7 +39,7 @@ The integration tests in `src/reallm_test.lua` need Windows, PowerShell 7.6, and
 
 1. Copy the REAPER program folder, for example to `D:\reaper-portable`, and create a `reaper.ini` there that contains the line `[REAPER]`.
 2. Start it with `reaper.exe -newinst -cfgfile D:\reaper-portable\reaper.ini`. Without `-cfgfile`, REAPER can open your normal profile instead.
-3. Select an audio device, turn off "Close audio device when stopped and application is inactive", and quit.
+3. Select an audio device (Dummy Audio works too), turn off "Close audio device when stopped and application is inactive", and quit.
 
 ```powershell
 ./run-reaper-tests.ps1 -ReaperDir D:\reaper-portable -PluginPath build/windows-msvc-debug/Debug/reaper_reallm-x64.dll
@@ -47,7 +47,7 @@ The integration tests in `src/reallm_test.lua` need Windows, PowerShell 7.6, and
 
 ### Installation
 
-REAPER 7.06 or newer is recommended. ReaLlm loads in 5.75 and newer, but versions before 7.06 cannot report a track's PDC mode, and versions before 6.72 cannot ignore PDC. Versions before 6.79 cannot rename plugins, so there ReaLlm does not recognise copies of a plugin that it bypassed.
+REAPER 7.06 or newer is recommended. ReaLlm loads in 5.75 and newer, but versions before 7.06 cannot report a track's PDC mode, and versions before 6.72 cannot ignore PDC. Versions before 6.79 cannot rename plugins, so there ReaLlm does not recognise copies of a plugin that it bypassed, and an undo while ReaLlm is off can bypass plugins again.
 
 The Linux builds need the glibc of Ubuntu 20.04 (2.31) or newer, and the macOS builds need macOS 11.0 or newer.
 
