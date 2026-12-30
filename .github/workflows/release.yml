@@ -200,7 +200,6 @@ jobs:
       windows_preset: windows-msvc-release
       run_tests: true
       artifact_prefix: release
-      cache_key_prefix: release-
 
   upload-artifacts:
     name: Upload artifacts to release

@@ -61,14 +61,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Cache CMake deps
-        uses: actions/cache@v6
-        with:
-          path: |
-            build/tooling/_deps
-          key: >-
-            tooling-linux-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.clang-tidy', '.clang-format') }}
-
       - name: Configure
         shell: bash
         run: |

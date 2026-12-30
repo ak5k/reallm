@@ -28,11 +28,6 @@ on:
         required: false
         default: ''
         type: string
-      cache_key_prefix:
-        description: Optional cache key prefix
-        required: false
-        default: ''
-        type: string
 
 permissions:
   contents: read
@@ -135,15 +130,6 @@ jobs:
           ref: ${{ inputs.checkout_ref }}
           # CMake reads the version from the tags.
           fetch-depth: 0
-
-      - name: Cache CMake deps
-        uses: actions/cache@v6
-        with:
-          path: |
-            build/_deps
-            build/${{ inputs.windows_preset }}/_deps
-          key: >-
-            ${{ inputs.cache_key_prefix }}${{ matrix.container || runner.os }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
 
       - name: Select Linux cross toolchain
         if: matrix.cross_compiler

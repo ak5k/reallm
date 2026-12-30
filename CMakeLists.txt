@@ -62,6 +62,9 @@ if(
     )
 endif()
 
+# The new policy fetches WDL and reaper-sdk only once per build directory. The old
+# one updates them to the latest upstream commit at every configure.
+cmake_policy(SET CMP0168 OLD)
 include(FetchContent)
 
 # Link the runtime statically, so REAPER loads the plug-in on PCs without the
