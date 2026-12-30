@@ -16,6 +16,16 @@ jobs:
       windows_preset: windows-msvc-debug
       run_tests: true
 
+  # The matrix above builds Debug, so without this a release is the first Release build.
+  windows-release:
+    name: Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake --preset windows-msvc-release -DWARNINGS_AS_ERRORS=ON
+      - run: cmake --build --preset windows-msvc-release
+      - run: ctest --test-dir build/windows-msvc-release -C Release --output-on-failure
+
   clang-format-report:
     name: clang-format report
     runs-on: ubuntu-latest
@@ -71,7 +81,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
-            -DCLANG_TIDY_PATH="$clang_tidy"
+            -DCLANG_TIDY_PATH="$clang_tidy" \
+            -DWARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build/tooling
@@ -136,6 +147,7 @@ jobs:
           set -euo pipefail
           cmake -B ${{ matrix.build_dir }} -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DWARNINGS_AS_ERRORS=ON \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_FLAGS="${{ matrix.c_flags }}" \

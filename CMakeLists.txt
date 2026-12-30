@@ -88,14 +88,20 @@ target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/src/main.cpp")
 target_link_libraries(${PROJECT_NAME}_lib PRIVATE reaper-sdk)
 target_link_libraries(${PROJECT_NAME} PRIVATE ${PROJECT_NAME}_lib reaper-sdk)
 
+option(WARNINGS_AS_ERRORS "Treat compiler warnings as errors, as CI does" OFF)
 if(MSVC)
     target_compile_options(
         ${PROJECT_NAME}_lib
-        PUBLIC /W3 /WX /wd4996 /wd4244 /wd4267 /wd4305
+        PUBLIC /W3 $<$<BOOL:${WARNINGS_AS_ERRORS}>:/WX> /wd4244 /wd4267 /wd4305
     )
 else()
     target_compile_options(
         ${PROJECT_NAME}_lib
-        PUBLIC -Wall -Wextra -Werror -Wno-conversion -Wno-sign-conversion
+        PUBLIC
+            -Wall
+            -Wextra
+            $<$<BOOL:${WARNINGS_AS_ERRORS}>:-Werror>
+            -Wno-conversion
+            -Wno-sign-conversion
     )
 endif()

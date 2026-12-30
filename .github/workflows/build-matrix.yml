@@ -165,6 +165,7 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES="$ARCH"
             # The tooling and sanitizer jobs in ci.yml run clang-tidy.
             -DCLANG_TIDY_ENABLE=OFF
+            -DWARNINGS_AS_ERRORS=ON
           )
 
           if [ -n "${DEPLOY_TARGET:-}" ]; then
@@ -180,7 +181,7 @@ jobs:
       - name: Configure Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: cmake --preset ${{ inputs.windows_preset }} -A ${{ matrix.msvc_platform }}
+        run: cmake --preset ${{ inputs.windows_preset }} -A ${{ matrix.msvc_platform }} -DWARNINGS_AS_ERRORS=ON
 
       - name: Build Unix
         if: runner.os != 'Windows'
