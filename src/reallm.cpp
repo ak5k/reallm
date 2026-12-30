@@ -55,6 +55,12 @@ static custom_action_register_t action = {0, ACTION_ID, ACTION_NAME, nullptr};
 static int commandId{0};
 static bool isOn{false};
 static bool isFirstCycle{false}; // after the user turned ReaLlm on
+
+// A call into REAPER can call ReaLlm again, for example when a plugin shows a message box. Such a
+// call must not change the same fx, so what it asks for is done when the outer call ends.
+static bool isBusy{false};
+static bool isRestoreDue{false};
+static bool isClearSafeDue{false};
 static double reaperVersion{0};
 
 // Projects that have had a cycle since the last toggle. Only compared, since they can be closed.
@@ -715,7 +721,7 @@ static bool IsWaitingForRedo(const Project& project)
     return actions == undoneActions;
 }
 
-static void RunCycle()
+static void UpdateCurrentProject()
 {
     if (!Audio_IsRunning())
         return;
@@ -760,6 +766,49 @@ static void RestoreAllProjects()
     }
 }
 
+static void ClearSafeFx()
+{
+    Project project = ReadProject(GetCurrentProject());
+    for (Fx& fx : project.fxs)
+        if (fx.safe)
+            fx.controlled = false;
+    SaveFxState(&project, true);
+}
+
+static bool BeginCall()
+{
+    if (isBusy)
+        return false;
+    isBusy = true;
+    return true;
+}
+
+static void EndCall()
+{
+    while (isClearSafeDue || isRestoreDue)
+    {
+        if (isClearSafeDue)
+        {
+            isClearSafeDue = false;
+            ClearSafeFx();
+        }
+        else
+        {
+            isRestoreDue = false;
+            RestoreAllProjects();
+        }
+    }
+    isBusy = false;
+}
+
+static void RunCycle()
+{
+    if (!BeginCall())
+        return;
+    UpdateCurrentProject();
+    EndCall();
+}
+
 static void OnTimer()
 {
     static int ticks = 0;
@@ -791,7 +840,9 @@ static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int 
     else
     {
         plugin_register("-timer", (void*)OnTimer);
-        RestoreAllProjects();
+        isRestoreDue = true;
+        if (BeginCall())
+            EndCall();
     }
     return true;
 }
@@ -841,11 +892,9 @@ static void SetClearSafe(bool clearManuallySafedFx)
         safeFxNames.clear();
         return;
     }
-    Project project = ReadProject(GetCurrentProject());
-    for (Fx& fx : project.fxs)
-        if (fx.safe)
-            fx.controlled = false;
-    SaveFxState(&project, true);
+    isClearSafeDue = true;
+    if (BeginCall())
+        EndCall();
 }
 
 static const char* defstring_SetParameterChange =
