@@ -34,6 +34,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(CountTracks),
         REQUIRED_API(EnumProjects),
         REQUIRED_API(GetProjExtState),
+        REQUIRED_API(GetProjectStateChangeCount),
         REQUIRED_API(GetSetMediaTrackInfo),
         OPTIONAL_API(GetSetMediaTrackInfo_String),
         REQUIRED_API(GetTrack),
@@ -58,6 +59,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(Undo_EndBlock2),
         REQUIRED_API(guidToString),
         REQUIRED_API(plugin_register),
+        REQUIRED_API(time_precise),
     };
 
     for (const ApiFunc& func : funcs)

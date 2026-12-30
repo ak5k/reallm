@@ -5,6 +5,7 @@ local REAFIR = "ReaFir"
 local REAFIR_LATENCY = 4096
 local LATENCY_JSFX = "JS: reallm_test"
 local LATENCY_SLIDER_MAX = 65536
+local DELAY_SLIDER = 2
 local NO_INPUT = -1
 local COMMAND = reaper.NamedCommandLookup("_AK5K_REALLM")
 local AUTOMATION_OVERRIDE_NONE = -1
@@ -1134,6 +1135,93 @@ function tests.parameter_change_that_lowers_latency_is_stable()
   end
   turnOff()
   waitFor("latency back", function() return latencyOf(track, fx) == high end)
+end
+
+-- Adds an fx whose latency a parameter change lowers. The fx reports it after a moment.
+local function addChangedFx(track, low, high)
+  local fx = addLatencyFx(track, high)
+  rename(track, fx, "Changed")
+  reaper.TrackFX_SetParam(track, fx, DELAY_SLIDER, 0.2)
+  reaper.Llm_SetParameterChange("Changed", 0, low / LATENCY_SLIDER_MAX, high / LATENCY_SLIDER_MAX)
+  return fx
+end
+
+function tests.latency_left_after_a_parameter_change_counts()
+  local track = addMonitoredTrack()
+  addChangedFx(track, 1024, 4096)
+  addLatencyFx(track, 2048)
+  addLatencyFx(track, 1024)
+  setLimit(2048)
+  turnOn()
+  waitStates(track, "101")
+  settle()
+  local before = reaper.GetProjectStateChangeCount(0)
+  settle()
+  equal(fxStates(track), "101", "stable states")
+  equal(reaper.GetProjectStateChangeCount(0), before, "project state change count")
+  turnOff()
+  equal(fxStates(track), "111", "states after toggle off")
+end
+
+function tests.latency_left_after_a_parameter_change_counts_on_later_tracks()
+  local bus = addTrack("bus")
+  local source = addTrackInto(bus, "source")
+  monitor(source)
+  addChangedFx(source, 1024, 4096)
+  addLatencyFx(bus, 2048)
+  setLimit(2048)
+  turnOn()
+  waitStates(bus, "0")
+  equal(fxStates(source), "1", "source")
+end
+
+function tests.later_fx_stay_on_while_a_parameter_change_settles()
+  local bus = addTrack("bus")
+  local source = addTrackInto(bus, "source")
+  monitor(source)
+  local changed = addChangedFx(source, 0, 4096)
+  addLatencyFx(source, 1024)
+  addLatencyFx(bus, 1024)
+  setLimit(2048)
+  turnOn()
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 2 do
+    equal(fxStates(source) .. fxStates(bus), "111", "states while the latency settles")
+    coroutine.yield()
+  end
+  equal(latencyOf(source, changed), 0, "latency")
+end
+
+function tests.undo_works_across_two_reallm_steps()
+  userEdit("add track", function()
+    local track = addTrack()
+    addChangedFx(track, 1024, 2 * REAFIR_LATENCY)
+    addReaFirs(track, 1)
+  end)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  userEdit("arm", function() monitor(reaper.GetTrack(0, 0)) end)
+  waitStates(reaper.GetTrack(0, 0), "10")
+  settle()
+  equal(reaper.Undo_CanUndo2(0), "ReaLlm", "last step")
+  reaper.Undo_DoUndo2(0)
+  settle()
+  settle()
+  equal(reaper.Undo_CanUndo2(0), "ReaLlm", "step before")
+  reaper.Undo_DoUndo2(0)
+  settle()
+  settle()
+  equal(reaper.Undo_CanUndo2(0), "arm", "next undo")
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(reaper.GetMediaTrackInfo_Value(reaper.GetTrack(0, 0), "I_RECARM"), 0, "armed after undo")
+  for _ = 1, 3 do
+    reaper.Undo_DoRedo2(0)
+    settle()
+  end
+  equal(reaper.Undo_CanRedo2(0), nil, "next redo")
+  equal(fxStates(reaper.GetTrack(0, 0)), "10", "states after redo")
 end
 
 local function assertActiveChangeIsReverted(clear)

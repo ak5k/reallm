@@ -23,7 +23,8 @@
 #define AUTOMATION_OVERRIDE_TRIM_READ 0 // records no automation
 #define CLEAR_ALL_PARAMETER_CHANGES (-666)
 #define TICKS_PER_CYCLE 3
-#define UNDO_SETTLE_CYCLES 5 // until plugins report their latency after an undo
+#define UNDO_SETTLE_CYCLES 5       // until plugins report their latency after an undo
+#define LATENCY_SETTLE_SECONDS 0.5 // until a plugin reports its latency after a parameter change
 #define TEXT_SIZE 2048
 
 // Saved states of an fx that ReaLlm disabled. Kept is a safe fx while ReaLlm is off.
@@ -91,6 +92,7 @@ public:
     bool enabled{false};
     bool safeByName{false};
     bool overLimit{false};
+    bool isSettling{false}; // may not report the latency after its parameter change yet
 
     FxAction action{FX_KEEP};
 
@@ -108,6 +110,7 @@ struct Track
     int fxCount;
     bool monitored;
     int inputLatency; // of the slowest monitored route to this track
+    bool isSettling;  // an fx on a monitored route to this track is settling
 };
 
 // A project as it is during one call from REAPER. It holds REAPER's pointers, which the user can
@@ -444,6 +447,20 @@ static std::string GetChainPdcMode(MediaTrack* track)
     return mode.empty() ? CHAIN_PDC_DEFAULT : mode;
 }
 
+static void FindSettlingFx(Project* project)
+{
+    static std::unordered_map<std::string, double> changeTimes; // by GUID
+    double now = time_precise();
+    for (Fx& fx : project->fxs)
+    {
+        if (!fx.enabled || fx.activeChanges.empty())
+            changeTimes.erase(fx.guid);
+        else
+            fx.isSettling =
+                now - changeTimes.emplace(fx.guid, now).first->second < LATENCY_SETTLE_SECONDS;
+    }
+}
+
 // Returns the latency after this track.
 static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 {
@@ -461,20 +478,9 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
             continue;
         if (!fx.activeChanges.empty() && fx.activeChanges != DescribeParameterChanges(fx.name))
             continue; // restore the original values first, then decide again
-        if (isChainBypassed && fx.index < MONITORING_FX_OFFSET)
+        if ((isChainBypassed && fx.index < MONITORING_FX_OFFSET) || track->isSettling)
         {
-            fx.overLimit = fx.controlled && !fx.safe; // keep it disabled
-            continue;
-        }
-
-        // The original latency is unknown while a parameter change is active, and for plugins that
-        // report none while bypassed. Keep those disabled for as long as they are monitored.
-        bool isDisabledAgain = fx.safe && !fx.enabled;
-        bool isSafe = fx.safeByName || (fx.safe && !isDisabledAgain);
-        if (fx.controlled && !isSafe && (!fx.activeChanges.empty() || fx.latency == 0))
-        {
-            fx.overLimit = true;
-            fx.safe = false;
+            fx.overLimit = fx.controlled && !fx.safe; // keep it as it is
             continue;
         }
 
@@ -485,10 +491,26 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
         if (mode != CHAIN_PDC_IGNORE)
             addedLatency = RoundUpToBlock(newChainLatency, blockSize);
 
+        // The original latency is unknown while a parameter change is active, and for plugins that
+        // report none while bypassed. Keep those disabled for as long as they are monitored.
+        bool isDisabledAgain = fx.safe && !fx.enabled;
+        bool isSafe = fx.safeByName || (fx.safe && !isDisabledAgain);
+        if (fx.controlled && !isSafe && (!fx.activeChanges.empty() || fx.latency == 0))
+        {
+            fx.overLimit = true;
+            fx.safe = false;
+            track->isSettling = fx.isSettling;
+            if (fx.enabled)
+                chainLatency = newChainLatency;
+            continue;
+        }
+
         if (fx.latency > 0 && !isSafe && track->inputLatency + addedLatency > limit)
         {
             fx.overLimit = true;
             fx.safe = false;
+            // A parameter change that replaces the bypass can leave some latency.
+            track->isSettling = !DescribeParameterChanges(fx.name).empty();
         }
         else if (!isDisabledAgain)
         {
@@ -662,6 +684,7 @@ static void ApplyFxActions(Project* project)
 static bool IsWaitingForRedo(const Project& project)
 {
     static ReaProject* waitingProject = nullptr; // only compared, since it can be closed
+    static int stateCount = 0; // changes with every undo, but not without an undo step
     static std::string undoneActions;
     static int cycles = 0;
 
@@ -673,9 +696,11 @@ static bool IsWaitingForRedo(const Project& project)
     }
 
     std::string actions = DescribeFxActions(project);
-    if (waitingProject != project.handle)
+    int newStateCount = GetProjectStateChangeCount(project.handle);
+    if (waitingProject != project.handle || stateCount != newStateCount)
     {
         waitingProject = project.handle;
+        stateCount = newStateCount;
         cycles = 0;
     }
     cycles++;
@@ -693,6 +718,7 @@ static void RunCycle()
         return;
 
     Project project = ReadProject(GetCurrentProject());
+    FindSettlingFx(&project);
     for (MediaTrack* mediaTrack : project.network.sortBetween(project.inputs, project.outputs))
     {
         Track& track = project.tracks[project.trackIndices[mediaTrack]];
@@ -702,6 +728,7 @@ static void RunCycle()
         {
             Track& nextTrack = project.tracks[project.trackIndices[next]];
             nextTrack.inputLatency = std::max(nextTrack.inputLatency, latency);
+            nextTrack.isSettling = nextTrack.isSettling || track.isSettling;
         }
     }
     UpdateChainPdcModes(&project);
