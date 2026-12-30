@@ -90,6 +90,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE ${PROJECT_NAME}_lib reaper-sdk)
 
 option(WARNINGS_AS_ERRORS "Treat compiler warnings as errors, as CI does" OFF)
 if(MSVC)
+    # The disabled warnings only report implicit numeric conversions.
     target_compile_options(
         ${PROJECT_NAME}_lib
         PUBLIC /W3 $<$<BOOL:${WARNINGS_AS_ERRORS}>:/WX> /wd4244 /wd4267 /wd4305
