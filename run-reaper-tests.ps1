@@ -44,7 +44,7 @@ function Invoke-Reaper([string] $OutputFile, [int] $TimeoutSeconds) {
         return "TIMEOUT after $TimeoutSeconds s (hang or crash dialog)"
     } finally {
         if (-not $process.HasExited) {
-            $process.Kill()
+            $process.Kill($true) # with the child processes that scan plug-ins
             $process.WaitForExit()
         }
     }
