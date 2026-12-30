@@ -1525,6 +1525,15 @@ function tests.setting_one_of_several_active_changes_again_changes_nothing()
   equal(reaper.GetProjectStateChangeCount(0), before, "project state change count")
 end
 
+function tests.parameter_change_needs_the_same_case()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  addLatencyFx(track, 100)
+  reaper.Llm_SetParameterChange("REALLM_TEST", 1, 0.75, 0.25)
+  turnOn()
+  waitStates(track, "10")
+end
+
 -- Other API ------------------------------------------------------------------
 
 function tests.get_version()
@@ -1563,6 +1572,30 @@ function tests.get_paths_lists_only_fx_that_are_disabled()
   settle()
   equal(fxStates(source), "110", "states")
   equal(reaper.Llm_GetPaths(true, nil, nil), "1:3,-1", "paths")
+end
+
+function tests.get_paths_lists_fx_with_an_active_parameter_change()
+  local track = addMonitoredTrack()
+  addLatencyFx(track, blockSize())
+  addLatencyFx(track, 100)
+  reaper.Llm_SetParameterChange("reallm_test", 1, 0.75, 0.25)
+  turnOn()
+  settle()
+  equal(fxStates(track), "11", "states")
+  equal(reaper.Llm_GetPaths(true, nil, nil), "1:2,-1", "paths")
+end
+
+function tests.toggling_on_and_off_restores_fx_after_a_script()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  reaper.Llm_Do()
+  equal(fxStates(track), "10", "states after one cycle")
+  settle()
+  equal(fxStates(track), "10", "states after the script")
+  turnOn()
+  turnOff()
+  equal(fxStates(track), "11", "states after toggling on and off")
 end
 
 function tests.get_paths_after_tracks_are_deleted()

@@ -856,7 +856,9 @@ static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int 
 static const char* defstring_Do =
     "void\0\0\0"
     "Do. Call this function to run one ReaLlm cycle. Use this function to run "
-    "ReaLlm on arbitrary time intervals e.g. from a deferred script.";
+    "ReaLlm on arbitrary time intervals e.g. from a deferred script. While the ReaLlm action is "
+    "off, nothing restores the fx when the script ends. To restore them, run the action twice "
+    "(on, off).";
 
 static void Do()
 {
@@ -864,7 +866,8 @@ static void Do()
 }
 
 static const char* defstring_SetPdcLimit =
-    "void\0double\0pdc_factor\0Set pdc limit as factor of audio buffer size.";
+    "void\0double\0pdc_factor\0"
+    "Set pdc limit as factor of audio buffer size. Applies to all projects until REAPER quits.";
 
 static void SetPdcLimit(double limit)
 {
@@ -877,7 +880,7 @@ static const char* defstring_SetMonitoringFX =
     "void\0bool\0enable\0Set to include MonitoringFX. In REAPER land this "
     "means "
     "the fx on the master track record fx chain. Indexed as fx# + 0x1000000, "
-    "0-based.";
+    "0-based. Applies to all projects until REAPER quits.";
 
 static void SetMonitoringFX(bool enable)
 {
@@ -907,9 +910,10 @@ static const char* defstring_SetParameterChange =
     "fx_name,parameter_index,val1,val2\0"
     "Set parameter change. Set val1 = val2 to clear change. Set "
     "parameter_index "
-    "= -666 to clear all changes. Use this function to set parameter changes "
-    "between values val1 and val2 for fx_name and parameter_index instead of "
-    "disabling the effect. Use custom fx names to identify individual fx.";
+    "= -666 to clear all changes. Instead of disabling an fx, ReaLlm sets the parameter to val1, "
+    "and to val2 when it restores the fx. Values are normalized (0-1). fx_name matches any part of "
+    "the fx name and is case-sensitive. Use custom fx names to identify individual fx. Applies to "
+    "all projects until REAPER quits.";
 
 static void SetParameterChange(const char* fxName, int parameterIndex, double val1, double val2)
 {
@@ -935,7 +939,11 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
         parameterChanges.push_back(ParameterChange{fxName, parameterIndex, val1, val2});
 }
 
-static const char* defstring_SetKeepPdc = "void\0bool\0enable\0Set keep pdc";
+static const char* defstring_SetKeepPdc =
+    "void\0bool\0enable\0"
+    "Set keep pdc. By default, tracks with fx ignore PDC while they are on a monitored route. Set "
+    "enable = true to leave their PDC mode alone. The limit then counts latency in whole audio "
+    "buffers, as REAPER does. Applies to all projects until REAPER quits.";
 
 static void SetKeepPdc(bool enable)
 {
@@ -949,8 +957,8 @@ static const char* defstring_GetPaths =
     "\0"
     "Get paths. Returns a string of the form "
     "\"start:fx#1.fx#2...,track:fxs,...,end:fxs;...\" where track is the track "
-    "number and fx is the index of an fx that ReaLlm disabled. Paths are separated by "
-    "semicolons. The string is truncated to pathStringOut_sz. "
+    "number and fx is the index of an fx that ReaLlm disabled, or that has an active parameter "
+    "change. Paths are separated by semicolons. The string is truncated to pathStringOut_sz. "
     "1-based indexing is used. If no MediaTrack* start is provided, all "
     "monitored input tracks are used. If no MediaTrack* end is provided, all "
     "hardware output tracks are used. If includeFx is true, the fx indices are "
@@ -1035,9 +1043,9 @@ static const char* defstring_SetSafed =
     "void\0const char*,bool\0"
     "fx_name,isSet"
     "\0"
-    "Set safed. Set isSet = true to safe fx name. Set isSet = false to unsafe "
-    "fx "
-    "name.";
+    "Set safed. Set isSet = true to safe fx name. Set isSet = false to unsafe fx name. fx_name "
+    "matches any part of the fx name and is case-sensitive. Applies to all projects until REAPER "
+    "quits.";
 
 static void SetSafed(const char* fxName, bool isSet)
 {
