@@ -694,10 +694,10 @@ static void ApplyFxActions(Project* project)
     Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
 }
 
-// True when the user went back in the undo history to just before one of ReaLlm's own steps. Doing
-// the same again would discard the steps that the user can redo, so wait until something else has
-// to be done.
-static bool IsWaitingForRedo(const Project& project)
+// Call once per cycle. True when the user went back in the undo history to just before one of
+// ReaLlm's own steps. Doing the same again would discard the steps that the user can redo, so wait
+// until something else has to be done.
+static bool UpdateRedoWait(const Project& project)
 {
     static ReaProject* waitingProject = nullptr; // only compared, since it can be closed
     static int stateCount = 0; // changes with every undo, but not without an undo step
@@ -749,7 +749,7 @@ static void UpdateCurrentProject()
     }
     UpdateChainPdcModes(&project);
     ChooseFxActions(&project, true);
-    if (IsWaitingForRedo(project))
+    if (UpdateRedoWait(project))
         return;
     isFirstCycle = false;
     ApplyFxActions(&project);
@@ -1068,6 +1068,15 @@ static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOu
     CopyText(REALLM_VERSION_COMMIT, commitOut, commitOut_sz);
 }
 
+#define REGISTER_API(name)                                                                         \
+    do                                                                                             \
+    {                                                                                              \
+        plugin_register("API_Llm_" #name, (void*)(name));                                          \
+        plugin_register("APIdef_Llm_" #name, (void*)defstring_##name);                             \
+        plugin_register("APIvararg_Llm_" #name,                                                    \
+                        reinterpret_cast<void*>(&InvokeReaScriptAPI<&(name)>));                    \
+    } while (0)
+
 void Register()
 {
     reaperVersion = std::stod(GetAppVersion());
@@ -1076,54 +1085,16 @@ void Register()
     plugin_register("toggleaction", (void*)OnToggleActionState);
     plugin_register("hookcommand2", (void*)OnAction);
 
-    plugin_register("API_Llm_Do", (void*)Do);
-    plugin_register("APIdef_Llm_Do", (void*)defstring_Do);
-    plugin_register("APIvararg_Llm_Do", reinterpret_cast<void*>(&InvokeReaScriptAPI<&Do>));
-
-    plugin_register("API_Llm_GetVersion", (void*)GetVersion);
-    plugin_register("APIdef_Llm_GetVersion", (void*)defstring_GetVersion);
-    plugin_register("APIvararg_Llm_GetVersion",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&GetVersion>));
-
-    plugin_register("API_Llm_SetSafed", (void*)SetSafed);
-    plugin_register("APIdef_Llm_SetSafed", (void*)defstring_SetSafed);
-    plugin_register("APIvararg_Llm_SetSafed",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetSafed>));
-
-    plugin_register("API_Llm_GetSafed", (void*)GetSafed);
-    plugin_register("APIdef_Llm_GetSafed", (void*)defstring_GetSafed);
-    plugin_register("APIvararg_Llm_GetSafed",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&GetSafed>));
-
-    plugin_register("API_Llm_GetPaths", (void*)GetPaths);
-    plugin_register("APIdef_Llm_GetPaths", (void*)defstring_GetPaths);
-    plugin_register("APIvararg_Llm_GetPaths",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&GetPaths>));
-
-    plugin_register("API_Llm_SetKeepPdc", (void*)SetKeepPdc);
-    plugin_register("APIdef_Llm_SetKeepPdc", (void*)defstring_SetKeepPdc);
-    plugin_register("APIvararg_Llm_SetKeepPdc",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetKeepPdc>));
-
-    plugin_register("API_Llm_SetParameterChange", (void*)SetParameterChange);
-    plugin_register("APIdef_Llm_SetParameterChange", (void*)defstring_SetParameterChange);
-    plugin_register("APIvararg_Llm_SetParameterChange",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetParameterChange>));
-
-    plugin_register("API_Llm_SetClearSafe", (void*)SetClearSafe);
-    plugin_register("APIdef_Llm_SetClearSafe", (void*)defstring_SetClearSafe);
-    plugin_register("APIvararg_Llm_SetClearSafe",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetClearSafe>));
-
-    plugin_register("API_Llm_SetMonitoringFX", (void*)SetMonitoringFX);
-    plugin_register("APIdef_Llm_SetMonitoringFX", (void*)defstring_SetMonitoringFX);
-    plugin_register("APIvararg_Llm_SetMonitoringFX",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetMonitoringFX>));
-
-    plugin_register("API_Llm_SetPdcLimit", (void*)SetPdcLimit);
-    plugin_register("APIdef_Llm_SetPdcLimit", (void*)defstring_SetPdcLimit);
-    plugin_register("APIvararg_Llm_SetPdcLimit",
-                    reinterpret_cast<void*>(&InvokeReaScriptAPI<&SetPdcLimit>));
+    REGISTER_API(Do);
+    REGISTER_API(GetVersion);
+    REGISTER_API(SetSafed);
+    REGISTER_API(GetSafed);
+    REGISTER_API(GetPaths);
+    REGISTER_API(SetKeepPdc);
+    REGISTER_API(SetParameterChange);
+    REGISTER_API(SetClearSafe);
+    REGISTER_API(SetMonitoringFX);
+    REGISTER_API(SetPdcLimit);
 }
 } // namespace reallm
 // NOLINTEND(bugprone-throwing-static-initialization)
