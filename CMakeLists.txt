@@ -64,6 +64,10 @@ endif()
 
 include(FetchContent)
 
+# Link the runtime statically, so REAPER loads the plug-in on PCs without the
+# Visual C++ runtime. Applies only to targets created after this line.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 add_library(${PROJECT_NAME}_lib STATIC)
 add_library(${PROJECT_NAME} SHARED)
 

@@ -1,11 +1,6 @@
 include_guard(GLOBAL)
 include(FetchContent)
 
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-
 FetchContent_Declare(
     WDL
     GIT_REPOSITORY https://github.com/justinfrankel/WDL
@@ -68,7 +63,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX
         "${USER_CONFIG_DIR}/REAPER"
         CACHE PATH
-        "REAPER resource path where to install ReaPack"
+        "REAPER resource path where to install the plug-in"
         FORCE
     )
 endif()
@@ -129,47 +124,6 @@ target_compile_definitions(
         REALLM_VERSION_BUILD=${PROJECT_VERSION_BUILD}
         REALLM_VERSION_COMMIT=\"${PROJECT_VERSION_COMMIT}\"
 )
-
-if(MSVC)
-    foreach(
-        arg
-        CMAKE_C_FLAGS_DEBUG
-        CMAKE_CXX_FLAGS_DEBUG
-        CMAKE_C_FLAGS_RELEASE
-        CMAKE_CXX_FLAGS_RELEASE
-        CMAKE_C_FLAGS_RELWITHDEBINFO
-        CMAKE_CXX_FLAGS_RELWITHDEBINFO
-        CMAKE_C_FLAGS_MINSIZEREL
-        CMAKE_CXX_FLAGS_MINSIZEREL
-    )
-        # Embed debug information in the object files
-        string(REGEX REPLACE "/Z[iI]" "/Z7" ${arg} "${${arg}}")
-    endforeach()
-
-    add_compile_options(
-        # Exception handling model
-        /EHsc
-        # Enhance optimized debugging
-        $<$<NOT:$<CONFIG:Debug>>:/Zo>
-        # Eliminate duplicate strings
-        $<$<NOT:$<CONFIG:Debug>>:/GF>
-        # Enable function-level linking
-        $<$<NOT:$<CONFIG:Debug>>:/Gy>
-        # Remove unreferenced COMDAT
-        $<$<NOT:$<CONFIG:Debug>>:/Zc:inline>
-    )
-
-    if(NOT CMAKE_PROJECT_VERSION_TWEAK EQUAL "1")
-        add_link_options(
-            # Remove unreferenced code
-            $<$<NOT:$<CONFIG:Debug>>:/OPT:REF>
-            # Remove duplicate sections
-            $<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>
-            # Use relative path to the PDB file to avoid exposing the full path
-            /PDBALTPATH:%_PDB%
-        )
-    endif()
-endif()
 
 if(WIN32)
     target_compile_definitions(${PROJECT_NAME}_lib PUBLIC NOMINMAX UNICODE)
