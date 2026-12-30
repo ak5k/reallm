@@ -1137,6 +1137,284 @@ function tests.toggling_on_works_after_an_undo()
   waitStates(reaper.GetTrack(0, 0), "10")
 end
 
+-- Undo while ReaLlm is off ---------------------------------------------------
+
+-- Everything that the user decides about the fx of one track.
+local function userState(track)
+  local names = {}
+  for fx = 0, reaper.TrackFX_GetCount(track) - 1 do names[#names + 1] = renamedName(track, fx) end
+  return fxStates(track) .. " " .. chainPdcMode(track) .. " " .. table.concat(names, ",")
+end
+
+-- Walks back to the given undo step and forward again. The check runs at every point.
+local function walkHistory(oldestStep, check)
+  local steps = {}
+  while reaper.Undo_CanUndo2(0) ~= oldestStep do
+    steps[#steps + 1] = reaper.Undo_CanUndo2(0)
+    assert(#steps < 50, "undo is trapped: " .. table.concat(steps, ", "))
+    reaper.Undo_DoUndo2(0)
+    sleep(0.3)
+    equal(reaper.Undo_CanRedo2(0), steps[#steps], "next redo")
+    check("undo of " .. steps[#steps])
+  end
+  for i = #steps, 1, -1 do
+    equal(reaper.Undo_CanRedo2(0), steps[i], "next redo")
+    reaper.Undo_DoRedo2(0)
+    sleep(0.3)
+    check("redo of " .. steps[i])
+  end
+  equal(reaper.Undo_CanRedo2(0), nil, "redo after the last step")
+end
+
+function tests.undo_of_toggle_off_keeps_fx_enabled()
+  armWithUndo()
+  turnOff()
+  settle()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(userState(reaper.GetTrack(0, 0)), "11 1 ,", "after undo")
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+end
+
+function tests.history_recorded_while_on_can_be_walked_while_off()
+  userEdit("start", function()
+    local track = addTrack()
+    addReaFirs(track, 4)
+    rename(track, 2, "Mine")
+    setEnabled(track, 3, false)
+  end)
+  local track = reaper.GetTrack(0, 0)
+  local function volume(value)
+    userEdit("volume " .. value, function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", value) end)
+    settle()
+  end
+  limitToOneReaFir()
+  volume(0.9)
+  turnOn()
+  userEdit("arm", function() monitor(track) end)
+  waitStates(track, "1000")
+  settle()
+  volume(0.8)
+  volume(0.7)
+  userEdit("disarm", function() unmonitor(track) end)
+  waitStates(track, "1110")
+  settle()
+  volume(0.6)
+  userEdit("arm again", function() monitor(track) end)
+  waitStates(track, "1000")
+  settle()
+  turnOff()
+  settle()
+  volume(0.5)
+  equal(userState(track), "1110 1 ,,Mine,", "before the walk")
+  for _ = 1, 2 do
+    walkHistory("start", function(what)
+      equal(userState(reaper.GetTrack(0, 0)), "1110 1 ,,Mine,", "after " .. what)
+    end)
+  end
+  equal(reaper.GetMediaTrackInfo_Value(track, "D_VOL"), 0.5, "volume after the walk")
+end
+
+function tests.undo_while_off_keeps_the_users_bypasses()
+  armWithUndo()
+  local track = reaper.GetTrack(0, 0)
+  setEnabled(track, 1, true)
+  settle()
+  userEdit("limit", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", 0.9) end)
+  settle()
+  unmonitor(track)
+  settle()
+  setEnabled(track, 1, false)
+  settle()
+  userEdit("last", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", 0.8) end)
+  settle()
+  equal(fxStates(track), "10", "states while on")
+  turnOff()
+  settle()
+  equal(userState(track), "10 1 ,", "after toggle off")
+  -- The walk passes the user's bypass once on the way back and once forward.
+  local seen = {}
+  local log = {}
+  walkHistory("arm", function(what)
+    local state = userState(reaper.GetTrack(0, 0))
+    if state ~= seen[#seen] then seen[#seen + 1] = state end
+    log[#log + 1] = what .. ": " .. state
+  end)
+  equal(table.concat(seen, " | "), "10 1 , | 11 1 , | 10 1 ,", table.concat(log, "; "))
+end
+
+-- The user edits at random while ReaLlm goes on and off, then walks the whole history while it is
+-- off. Every point must look as the user left it.
+function tests.random_history_shows_only_the_users_choices_while_off()
+  math.randomseed(tonumber(os.getenv("REALLM_TEST_SEED")) or 1)
+  local bus = addTrack("bus")
+  local tracks = { bus, addTrackInto(bus, "a"), addTrackInto(bus, "b") }
+  local intended = {}
+  for i, track in ipairs(tracks) do
+    addReaFirs(track, 3)
+    rename(track, 1, "Mine")
+    intended[i] = { fx = { "1", "1", "1" }, mode = "1" }
+  end
+  local function describe()
+    local texts = {}
+    for i, track in ipairs(intended) do
+      texts[i] = table.concat(track.fx) .. " " .. track.mode .. " ,Mine,"
+    end
+    return table.concat(texts, " | ")
+  end
+  local function actual()
+    local texts = {}
+    for i = 1, #tracks do texts[i] = userState(reaper.GetTrack(0, i - 1)) end
+    return table.concat(texts, " | ")
+  end
+  local expected = {}
+  local function edit(name, change)
+    name = name .. " " .. #expected + 1
+    userEdit(name, change)
+    expected[#expected + 1] = name
+    expected[name] = describe()
+    sleep(0.35)
+  end
+  limitToOneReaFir()
+  edit("start", function() end)
+  for _ = 1, 22 do
+    local i, fx = math.random(#tracks), math.random(3)
+    local track, choice = tracks[i], math.random(6)
+    local armed = reaper.GetMediaTrackInfo_Value(track, "I_RECARM") == 1
+    if choice == 1 then
+      toggle()
+      sleep(0.35)
+    elseif choice == 2 and i > 1 then
+      edit(armed and "disarm" or "arm", function()
+        if armed then unmonitor(track) else monitor(track) end
+      end)
+    elseif choice == 3 and chainPdcMode(track) ~= "2" then
+      intended[i].mode = intended[i].mode == "1" and "0" or "1"
+      edit("mode", function()
+        reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", intended[i].mode)
+      end)
+    elseif choice == 4 then
+      edit("volume", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", math.random()) end)
+    elseif enabled(track, fx - 1) == (intended[i].fx[fx] == "1") then
+      local on = intended[i].fx[fx] == "0"
+      intended[i].fx[fx] = on and "1" or "0"
+      edit("bypass", function() setEnabled(track, fx - 1, on) end)
+    end
+  end
+  if isOn() then turnOff() end
+  sleep(0.35)
+  equal(actual(), describe(), "before the walk")
+  -- A step of ReaLlm belongs to the user's step before it, so check it from the end backwards.
+  local states = {}
+  walkHistory("start 1", function(what)
+    states[#states + 1] = { what = what, step = reaper.Undo_CanUndo2(0), state = actual() }
+  end)
+  local last
+  for i = #states // 2 + 1, #states do
+    if expected[states[i].step] then last = states[i].step end
+    if last then equal(states[i].state, expected[last], "at " .. last .. ", " .. states[i].what) end
+  end
+  last = nil
+  for i = #states // 2, 1, -1 do
+    if expected[states[i].step] then last = states[i].step end
+    if last then equal(states[i].state, expected[last], "at " .. last .. ", " .. states[i].what) end
+  end
+  assert(#states > 20, "history is too short")
+end
+
+function tests.undo_while_off_keeps_the_users_pdc_mode()
+  userEdit("add track", function()
+    local track = addTrack()
+    addReaFirs(track, 2)
+    reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", "0")
+  end)
+  limitToOneReaFir()
+  turnOn()
+  userEdit("arm", function() monitor(reaper.GetTrack(0, 0)) end)
+  waitStates(reaper.GetTrack(0, 0), "10")
+  settle()
+  turnOff()
+  settle()
+  walkHistory("add track", function(what)
+    equal(userState(reaper.GetTrack(0, 0)), "11 0 ,", "after " .. what)
+  end)
+end
+
+function tests.undo_while_off_restores_the_master_track_and_containers()
+  local master = reaper.GetMasterTrack(0)
+  userEdit("add tracks", function()
+    addTrack()
+    addReaFirs(master, 2)
+    local container = addFx(master, "Container")
+    reaper.TrackFX_CopyToTrack(master, 1, master, 0x2000000 + 4 + container + 1, true)
+    addReaFirs(master, 1)
+  end)
+  setLimit(1)
+  turnOn()
+  userEdit("arm", function() monitor(reaper.GetTrack(0, 0)) end)
+  waitStates(master, "000")
+  settle()
+  turnOff()
+  settle()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(userState(master), "111 1 ,,", "after undo")
+  local inside = 0x2000000 + (reaper.TrackFX_GetCount(master) + 1) + 2
+  equal(enabled(master, inside), true, "fx in the container")
+  equal(reaper.Undo_CanRedo2(0), "ReaLlm", "next redo")
+end
+
+function tests.undo_while_off_restores_a_project_tab_once_it_is_current()
+  local NEW_PROJECT_TAB, NEXT_PROJECT_TAB = 40859, 40861
+  armWithUndo()
+  local project = reaper.EnumProjects(-1)
+  local track = reaper.GetTrack(0, 0)
+  reaper.Main_OnCommand(NEW_PROJECT_TAB, 0)
+  settle()
+  turnOff()
+  reaper.Undo_DoUndo2(project)
+  settle()
+  reaper.Main_OnCommand(NEXT_PROJECT_TAB, 0)
+  equal(reaper.EnumProjects(-1), project, "current project")
+  settle()
+  equal(userState(track), "11 1 ,", "after undo")
+  equal(reaper.Undo_CanRedo2(project), "ReaLlm", "next redo")
+end
+
+function tests.undo_while_off_leaves_a_reopened_project_as_saved()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  local file = saveProject("reopened_as_saved")
+  turnOff()
+  settle()
+  reaper.Main_openProject("noprompt:" .. file)
+  settle()
+  track = reaper.GetTrack(0, 0)
+  userEdit("volume", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", 0.5) end)
+  settle()
+  equal(fxStates(track), "10", "states after an edit")
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(fxStates(track), "10", "states after undo")
+end
+
+function tests.a_script_can_run_cycles_after_toggle_off()
+  armWithUndo()
+  turnOff()
+  settle()
+  local track = reaper.GetTrack(0, 0)
+  reaper.Llm_Do()
+  equal(fxStates(track), "10", "states after one cycle")
+  settle()
+  userEdit("volume", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", 0.5) end)
+  settle()
+  equal(fxStates(track), "10", "states after an edit")
+end
+
 -- Parameter changes ----------------------------------------------------------
 
 function tests.parameter_change_replaces_bypass()
@@ -1469,6 +1747,26 @@ function tests.user_bypass_of_a_changed_fx_is_kept()
   turnOff()
   equal(fxStates(track), "10", "states after toggle off")
   equal(reaper.TrackFX_GetParamNormalized(track, fx, 1), 0.25, "value after toggle off")
+end
+
+function tests.undo_while_off_keeps_the_users_bypass_of_a_changed_fx()
+  local track, fx = replaceBypass()
+  userEdit("bypass", function() setEnabled(track, fx, false) end)
+  settle()
+  userEdit("volume", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", 0.5) end)
+  settle()
+  turnOff()
+  settle()
+  equal(fxStates(track), "10", "states after toggle off")
+  while reaper.Undo_CanUndo2(0) ~= "bypass" do
+    reaper.Undo_DoUndo2(0)
+    settle()
+    equal(fxStates(track), "10", "states before " .. reaper.Undo_CanRedo2(0))
+  end
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(fxStates(track), "11", "states before the bypass")
+  equal(reaper.Undo_CanRedo2(0), "bypass", "next redo")
 end
 
 function tests.parameter_change_leaves_a_safe_fx_alone()
