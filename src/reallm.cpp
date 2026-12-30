@@ -131,6 +131,8 @@ class Project
 public:
     ReaProject* handle{nullptr};
     bool hasOldState{false}; // saved by ReaLlm 0.8 or older
+    bool hasFormat{false};
+    std::string savedFxs;
     std::vector<Track> tracks;
     std::unordered_map<MediaTrack*, int> trackIndices;
     std::vector<Fx> fxs;
@@ -275,12 +277,13 @@ static void LoadFxState(Project* project)
 {
     char buffer[64] = "";
     GetProjExtState(project->handle, STATE_SECTION, "reallm_format", buffer, sizeof(buffer));
-    bool hasFormat = buffer[0] != '\0';
+    project->hasFormat = buffer[0] != '\0';
     GetProjExtState(project->handle, STATE_SECTION, "reallm_sz", buffer, sizeof(buffer));
-    project->hasOldState = !hasFormat && buffer[0] != '\0';
+    project->hasOldState = !project->hasFormat && buffer[0] != '\0';
 
+    project->savedFxs = LoadText(project->handle, "reallm");
     std::unordered_map<std::string, std::vector<std::string>> entries;
-    for (const std::string& entry : Split(LoadText(project->handle, "reallm"), ';'))
+    for (const std::string& entry : Split(project->savedFxs, ';'))
     {
         std::vector<std::string> fields = Split(entry, ',');
         if (fields.size() >= 3)
@@ -321,8 +324,9 @@ static void SaveFxState(Project* project, bool monitoring)
         text += fx.guid + "," + state + "," + (fx.activeChanges.empty() ? "0," : "1,") +
                 (fx.renamed ? "1," : "0,") + fx.activeChanges;
     }
-    SaveText(project->handle, "reallm", text);
-    if (!project->hasOldState)
+    if (text != project->savedFxs)
+        SaveText(project->handle, "reallm", text);
+    if (!project->hasOldState && !project->hasFormat)
         SetProjExtState(project->handle, STATE_SECTION, "reallm_format", "2");
 }
 
