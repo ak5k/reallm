@@ -25,6 +25,7 @@
 #define TICKS_PER_CYCLE 3
 #define UNDO_SETTLE_CYCLES 5       // until plugins report their latency after an undo
 #define LATENCY_SETTLE_SECONDS 0.5 // until a plugin reports its latency after a parameter change
+#define MAX_ROUNDING 0.05          // of a normalized parameter value
 #define TEXT_SIZE 2048
 
 // Saved states of an fx that ReaLlm disabled. Kept is a safe fx while ReaLlm is off.
@@ -54,7 +55,6 @@ namespace reallm
 static custom_action_register_t action = {0, ACTION_ID, ACTION_NAME, nullptr};
 static int commandId{0};
 static bool isOn{false};
-static bool isFirstCycle{false}; // after the user turned ReaLlm on
 
 // A call into REAPER can call ReaLlm again, for example when a plugin shows a message box. Such a
 // call must not change the same fx, so what it asks for is done when the outer call ends.
@@ -77,8 +77,8 @@ public:
 // The handles are only compared as well.
 static std::unordered_map<ReaProject*, RestoredProject> restoredProjects;
 
-// PDC modes that tracks got back, by track GUID.
-static std::unordered_map<std::string, std::string> restoredPdcModes;
+// State change counts of projects when a track last got its own PDC mode back.
+static std::unordered_map<ReaProject*, int> pdcRestoreCounts;
 
 static double pdcFactor{1.0};
 static bool includeMonitoringFx{false};
@@ -116,7 +116,8 @@ public:
     bool enabled{false};
     bool safeByName{false};
     bool overLimit{false};
-    bool isSettling{false}; // may not report the latency after its parameter change yet
+    bool isSettling{false};  // may not report the latency after its parameter change yet
+    bool isUndecided{false}; // comes after an fx that is settling
 
     FxAction action{FX_KEEP};
 
@@ -134,7 +135,7 @@ struct Track
     int fxCount;
     bool monitored;
     int inputLatency; // of the slowest monitored route to this track
-    bool isSettling;  // an fx on a monitored route to this track is settling
+    bool isSettling;  // an fx on this track or on a monitored route to it is settling
 };
 
 // A project as it is during one call from REAPER. It holds REAPER's pointers, which the user can
@@ -244,13 +245,13 @@ static std::vector<ParameterChange> ParseParameterChanges(const std::string& tex
     return changes;
 }
 
-// Plugins may round the values, so look for the nearest one.
+// Plugins may round the values.
 static bool HasOriginalValues(const Fx& fx, const std::string& activeChanges)
 {
     for (const ParameterChange& change : ParseParameterChanges(activeChanges))
     {
         double value = TrackFX_GetParamNormalized(fx.track, fx.index, change.parameterIndex);
-        if (std::abs(value - change.val1) < std::abs(value - change.val2))
+        if (std::abs(value - change.val1) < std::min(std::abs(value - change.val2), MAX_ROUNDING))
             return false;
     }
     return true;
@@ -501,10 +502,12 @@ static void FindSettlingFx(Project* project)
     for (Fx& fx : project->fxs)
     {
         if (!fx.enabled || fx.activeChanges.empty())
+        {
             changeTimes.erase(fx.guid);
-        else
-            fx.isSettling =
-                now - changeTimes.emplace(fx.guid, now).first->second < LATENCY_SETTLE_SECONDS;
+            continue;
+        }
+        changeTimes.emplace(fx.guid, now); // keeps the first time
+        fx.isSettling = now - changeTimes[fx.guid] < LATENCY_SETTLE_SECONDS;
     }
 }
 
@@ -528,6 +531,7 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
         if ((isChainBypassed && fx.index < MONITORING_FX_OFFSET) || track->isSettling)
         {
             fx.overLimit = fx.controlled && !fx.safe; // keep it as it is
+            fx.isUndecided = track->isSettling;
             continue;
         }
 
@@ -570,13 +574,6 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
     return track->inputLatency + chainLatency;
 }
 
-static std::string GetTrackGuid(MediaTrack* track)
-{
-    char buffer[64] = "";
-    guidToString((GUID*)GetSetMediaTrackInfo(track, "GUID", nullptr), buffer);
-    return buffer;
-}
-
 // Monitored tracks ignore PDC unless keepPdc is set. All others get their own mode back.
 static void UpdateChainPdcModes(Project* project)
 {
@@ -614,9 +611,9 @@ static void UpdateChainPdcModes(Project* project)
         {
             if (isIgnored)
                 TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", replacedMode);
-            restoredPdcModes[GetTrackGuid(track.handle)] = replacedMode;
             replacedMode[0] = '\0';
             GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+            pdcRestoreCounts[project->handle] = GetProjectStateChangeCount(project->handle);
         }
     }
 }
@@ -661,11 +658,15 @@ static void DisableFx(Fx* fx)
     fx->controlled = true;
     fx->activeChanges = DescribeParameterChanges(fx->name);
     if (fx->activeChanges.empty())
+    {
         TrackFX_SetEnabled(fx->track, fx->index, false);
+    }
     else
+    {
         ApplyParameterChanges(fx, true);
-    if (!fx->activeChanges.empty() && !fx->enabled)
-        TrackFX_SetEnabled(fx->track, fx->index, true); // the changes replace an earlier bypass
+        if (!fx->enabled) // the changes replace an earlier bypass
+            TrackFX_SetEnabled(fx->track, fx->index, true);
+    }
     AddPrefix(fx);
 }
 
@@ -686,6 +687,8 @@ static void ChooseFxActions(Project* project, bool monitoring)
         bool hasPrefix = StartsWith(fx.name, DISABLED_PREFIX);
         if (fx.controlled && fx.safe && !fx.enabled)
         {
+            if (fx.isUndecided)
+                continue; // it may exceed the limit
             // The user disabled a safe fx that ReaLlm has no reason to disable.
             fx.controlled = false;
             fx.safe = false;
@@ -716,7 +719,7 @@ static std::string DescribeFxActions(const Project& project)
     return text;
 }
 
-static void ApplyFxActions(Project* project)
+static void ApplyFxActions(Project* project, bool needsUndoStep)
 {
     for (Fx& fx : project->fxs)
     {
@@ -725,7 +728,7 @@ static void ApplyFxActions(Project* project)
         else if (fx.action == FX_REMOVE_PREFIX)
             RemovePrefix(&fx);
     }
-    if (DescribeFxActions(*project).empty())
+    if (DescribeFxActions(*project).empty() && !needsUndoStep)
         return;
 
     Undo_BeginBlock2(project->handle);
@@ -755,7 +758,8 @@ static bool UpdateRedoWait(const Project& project)
     static int cycles = 0;
 
     const char* nextRedo = Undo_CanRedo2(project.handle);
-    if (isFirstCycle || !nextRedo || strcmp(nextRedo, UNDO_STEP) != 0)
+    bool isStarted = startedProjects.count(project.handle) > 0;
+    if (!isStarted || !nextRedo || strcmp(nextRedo, UNDO_STEP) != 0)
     {
         waitingProject = nullptr;
         return false;
@@ -769,6 +773,9 @@ static bool UpdateRedoWait(const Project& project)
         stateCount = newStateCount;
         cycles = 0;
     }
+    for (const Fx& fx : project.fxs)
+        if (fx.isSettling)
+            cycles = 0;
     cycles++;
     if (cycles <= UNDO_SETTLE_CYCLES)
         undoneActions = actions;
@@ -801,14 +808,13 @@ static void UpdateCurrentProject()
     ChooseFxActions(&project, true);
     if (UpdateRedoWait(project))
         return;
-    isFirstCycle = false;
-    ApplyFxActions(&project);
+    ApplyFxActions(&project, false);
     SaveFxState(&project, true);
     startedProjects.insert(project.handle);
     restoredProjects.erase(project.handle);
 }
 
-// Returns true when the last change was an undo or a redo.
+// Returns true when the last change was an undo or a redo. A new step leaves nothing to redo.
 static bool CheckProjectState(ReaProject* handle, RestoredProject* project)
 {
     const char* undoStep = Undo_CanUndo2(handle);
@@ -827,7 +833,12 @@ static void RestoreAllProjects()
         Project project = ReadProject(handle);
         UpdateChainPdcModes(&project);
         ChooseFxActions(&project, false);
-        ApplyFxActions(&project);
+        // The last undo step must not have PDC modes that ReaLlm set. Keep steps that can be
+        // redone.
+        auto pdcRestoreCount = pdcRestoreCounts.find(handle);
+        bool needsUndoStep = !Undo_CanRedo2(handle) && pdcRestoreCount != pdcRestoreCounts.end() &&
+                             pdcRestoreCount->second == GetProjectStateChangeCount(handle);
+        ApplyFxActions(&project, needsUndoStep);
         SaveFxState(&project, false);
         CheckProjectState(handle, &restoredProjects[handle]);
     }
@@ -868,33 +879,34 @@ static void EnableFxInTrackState(const Track& track, const std::vector<bool>& mu
     SetTrackStateChunk(track.handle, state.c_str(), true);
 }
 
-// REAPER applies only what differs between two points of the history. It can bring back the mode of
-// a monitored track, but not the track data with the mode that ReaLlm replaced.
-static void FindReplacedPdcModes(const Project& project, bool isUndoOrRedo)
+// REAPER applies only what differs between two points of the history, so the track data has to stay
+// as the history has it. Without it, a mode that ReaLlm set looks like the user's own.
+static void RestorePdcModesAfterUndo(const Project& project, bool isUndoOrRedo)
 {
-    if (reaperVersion < VERSION_READ_PDC_MODE)
+    if (reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
         return;
+    bool canReadMode = reaperVersion >= VERSION_READ_PDC_MODE;
     for (const Track& track : project.tracks)
     {
-        if (restoredPdcModes.empty() || TrackFX_GetCount(track.handle) == 0 ||
-            GetChainPdcMode(track.handle) != CHAIN_PDC_IGNORE)
+        if (TrackFX_GetCount(track.handle) == 0)
             continue;
         char replacedMode[TEXT_SIZE] = "";
         GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, false);
-        auto restored = restoredPdcModes.find(GetTrackGuid(track.handle));
-        if (replacedMode[0] != '\0' || restored == restoredPdcModes.end())
+        if (replacedMode[0] == '\0' ||
+            (canReadMode && GetChainPdcMode(track.handle) != CHAIN_PDC_IGNORE))
             continue;
-        if (!isUndoOrRedo)
+        if (isUndoOrRedo)
+            TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", replacedMode);
+        if (!isUndoOrRedo || !canReadMode)
         {
-            restoredPdcModes.erase(restored); // the user chose to ignore PDC
-            continue;
+            replacedMode[0] = '\0'; // from now on, the mode is the user's choice
+            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
         }
-        snprintf(replacedMode, sizeof(replacedMode), "%s", restored->second.c_str());
-        GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
     }
 }
 
-// An undo or a redo while ReaLlm is off can bring back a time when it was on.
+// An undo or a redo while ReaLlm is off can bring back a time when it was on. After other changes,
+// there is nothing to restore.
 static void RestoreAfterUndo()
 {
     if (restoredProjects.empty())
@@ -923,8 +935,7 @@ static void RestoreAfterUndo()
     for (Fx& fx : project.fxs)
         if (StartsWith(fx.name, DISABLED_PREFIX) && fx.activeChanges.empty())
             RemovePrefix(&fx);
-    FindReplacedPdcModes(project, isUndoOrRedo);
-    UpdateChainPdcModes(&project);
+    RestorePdcModesAfterUndo(project, isUndoOrRedo);
 }
 
 // A project that is opened can get the handle of an earlier one. It keeps its fx as saved.
@@ -934,8 +945,10 @@ static void OnLoadProjectState(bool isUndo, project_config_extension_t* /*extens
         return;
     startedProjects.erase(GetCurrentProjectInLoadSave());
     restoredProjects.erase(GetCurrentProjectInLoadSave());
+    pdcRestoreCounts.erase(GetCurrentProjectInLoadSave());
 }
 
+// REAPER requires the next two.
 static bool OnLoadProjectLine(const char* /*line*/, ProjectStateContext* /*context*/,
                               bool /*isUndo*/, project_config_extension_t* /*extension*/)
 {
@@ -967,6 +980,7 @@ static bool BeginCall()
     return true;
 }
 
+// Also does what was asked for during the call.
 static void EndCall()
 {
     while (isClearSafeDue || isRestoreDue)
@@ -1027,7 +1041,6 @@ static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int 
     startedProjects.clear();
     if (isOn)
     {
-        isFirstCycle = true;
         restoredProjects.clear();
     }
     else
