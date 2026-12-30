@@ -171,6 +171,41 @@ function tests.default_limit_is_one_block()
   waitStates(track, "10")
 end
 
+function tests.huge_limits_mean_no_limit()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 3)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "100")
+  for _, factor in ipairs { math.huge, 1e300, -math.huge } do
+    reaper.Llm_SetPdcLimit(factor)
+    waitStates(track, "111")
+    settle()
+    equal(fxStates(track), "111", "states with factor " .. factor)
+    limitToOneReaFir()
+    waitStates(track, "100")
+  end
+end
+
+function tests.a_limit_that_is_not_a_number_is_ignored()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 3)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "100")
+  reaper.Llm_SetPdcLimit(0 / 0)
+  settle()
+  equal(fxStates(track), "100", "states")
+end
+
+function tests.negative_limits_count_as_positive()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 3)
+  setLimit(-2 * REAFIR_LATENCY)
+  turnOn()
+  waitStates(track, "110")
+end
+
 function tests.automation_write_modes_count_as_monitored()
   local READ, TOUCH, WRITE, LATCH = 1, 2, 3, 4
   local track = addTrack()

@@ -470,7 +470,7 @@ static void FindSettlingFx(Project* project)
 // Returns the latency after this track.
 static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 {
-    int limit = (int)(blockSize * pdcFactor);
+    double limit = blockSize * pdcFactor; // can be larger than any int
     std::string mode = KeepsPdc() ? GetChainPdcMode(track->handle) : CHAIN_PDC_IGNORE;
     bool isChainBypassed = *(int*)GetSetMediaTrackInfo(track->handle, "I_FXEN", nullptr) == 0;
     int chainLatency = 0;
@@ -813,6 +813,8 @@ static const char* defstring_SetPdcLimit =
 
 static void SetPdcLimit(double limit)
 {
+    if (std::isnan(limit))
+        return;
     pdcFactor = std::abs(limit);
 }
 
