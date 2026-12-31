@@ -1282,7 +1282,7 @@ end
 -- The user edits at random while ReaLlm goes on and off, then walks the whole history while it is
 -- off. Every point must look as the user left it.
 function tests.random_history_shows_only_the_users_choices_while_off()
-  math.randomseed(tonumber(os.getenv("REALLM_TEST_SEED")) or 1)
+  math.randomseed(tonumber(os.getenv("REALLM_TEST_SEED")) or 2)
   local bus = addTrack("bus")
   local tracks = { bus, addTrackInto(bus, "a"), addTrackInto(bus, "b") }
   local intended = {}
