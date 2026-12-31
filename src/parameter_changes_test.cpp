@@ -14,11 +14,10 @@ using reallm::ParseParameterChanges;
 // The text is part of saved projects, so it must never change.
 static void ExpectSavedFormat()
 {
-    std::vector<ParameterChange> changes = {{"fx", 3, 0.5, 0.125},
-                                            {"fx", 12, 0.1, 1.0 / 3.0},
-                                            {"fx", 0, 0.0, 1.0},
-                                            {"fx", 1, 1e-7, 1e-300},
-                                            {"fx", -1, -2.5, 1e20}};
+    std::vector<ParameterChange> changes = {
+        {"fx", 3, 0.5, 0.125},   {"fx", 12, 0.1, 1.0 / 3.0}, {"fx", 0, 0.0, 1.0},
+        {"fx", 1, 1e-7, 1e-300}, {"fx", -1, -2.5, 1e20},
+    };
     std::string text = "3:0.5:0.125|12:0.10000000000000001:0.33333333333333331|0:0:1|"
                        "1:9.9999999999999995e-08:1e-300|-1:-2.5:1e+20|";
     EXPECT_EQ(FormatParameterChanges(changes), text);

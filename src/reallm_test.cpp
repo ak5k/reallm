@@ -189,10 +189,10 @@ static bool FakeGetAudioDeviceInfo(const char* /*name*/, char* text, int textSiz
 
 static void InstallFakeApi()
 {
-    Audio_IsRunning = []() { return 1; };
-    GetAppVersion = []() { return "7.86/x64"; };
+    Audio_IsRunning = [] { return 1; };
+    GetAppVersion = [] { return "7.86/x64"; };
     GetAudioDeviceInfo = FakeGetAudioDeviceInfo;
-    GetGlobalAutomationOverride = []() { return -1; };
+    GetGlobalAutomationOverride = [] { return -1; };
     GetMasterTrack = [](ReaProject*) { return (MediaTrack*)fake->master.get(); };
     CountTracks = [](ReaProject*) { return (int)fake->tracks.size(); };
     EnumProjects = [](int index, char*, int) { return index < 1 ? GetProject() : nullptr; };
@@ -225,7 +225,7 @@ static void InstallFakeApi()
     ValidatePtr2 = FakeValidatePointer;
     guidToString = FakeGuidToString;
     plugin_register = FakeRegister;
-    time_precise = []() { return 0.0; };
+    time_precise = [] { return 0.0; };
 }
 
 class ReallmTest : public testing::Test
@@ -320,7 +320,7 @@ TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreDisabled)
 {
     AddTrack(true, {1000, 2000});
     FakeTrack* lastTrack = AddTrack(true, {3000});
-    fake->whileMessageBoxIsOpen = []() { DeleteFakeTrack(0); };
+    fake->whileMessageBoxIsOpen = [] { DeleteFakeTrack(0); };
     RunAction();
     RunCycle();
     RunCycle();
@@ -332,7 +332,7 @@ TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreDisabled)
 TEST_F(ReallmTest, FxCanBeMovedWhileFxAreDisabled)
 {
     FakeTrack* track = AddTrack(true, {1000, 2000, 512});
-    fake->whileMessageBoxIsOpen = []() { MoveLastFxToStart(fake->tracks[0].get()); };
+    fake->whileMessageBoxIsOpen = [] { MoveLastFxToStart(fake->tracks[0].get()); };
     RunAction();
     RunCycle();
     EXPECT_TRUE(track->fxs[0].enabled) << "ReaLlm disabled an fx that fits";
@@ -350,7 +350,7 @@ TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreRestored)
     FakeTrack* lastTrack = AddTrack(true, {3000});
     RunAction();
     RunCycle();
-    fake->whileMessageBoxIsOpen = []() { DeleteFakeTrack(0); };
+    fake->whileMessageBoxIsOpen = [] { DeleteFakeTrack(0); };
     RunAction();
     EXPECT_EQ(DescribeFx(*lastTrack), "3000");
     EXPECT_FALSE(HasPrefix(*lastTrack));
@@ -361,7 +361,7 @@ TEST_F(ReallmTest, FxCanBeMovedWhileFxAreRestored)
     FakeTrack* track = AddTrack(true, {1000, 2000, 3000});
     RunAction();
     RunCycle();
-    fake->whileMessageBoxIsOpen = []() { MoveLastFxToStart(fake->tracks[0].get()); };
+    fake->whileMessageBoxIsOpen = [] { MoveLastFxToStart(fake->tracks[0].get()); };
     RunAction();
     EXPECT_EQ(DescribeFx(*track), "3000 1000 2000");
     EXPECT_FALSE(HasPrefix(*track));

@@ -1040,8 +1040,12 @@ static void OnSaveProject(ProjectStateContext* /*context*/, bool /*isUndo*/,
 {
 }
 
-static project_config_extension_t projectExtension = {OnLoadProjectLine, OnSaveProject,
-                                                      OnLoadProjectState, nullptr};
+static project_config_extension_t projectExtension = {
+    OnLoadProjectLine,
+    OnSaveProject,
+    OnLoadProjectState,
+    nullptr,
+};
 
 static void ClearSafeFx()
 {
