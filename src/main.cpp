@@ -11,7 +11,16 @@
 #define REQUIRED_API(name) {(void**)&(name), #name, true}
 #define OPTIONAL_API(name) {(void**)&(name), #name, false}
 
-static bool loadAPI(void* (*getFunc)(const char*))
+static void ShowLoadFailure(const char* reason, const char* detail)
+{
+    if (!ShowConsoleMsg)
+        return;
+    char message[512] = "";
+    snprintf(message, sizeof(message), "ReaLlm did not load: %s%s.\n", reason, detail);
+    ShowConsoleMsg(message);
+}
+
+static bool LoadApi(void* (*getFunc)(const char*))
 {
     if (!getFunc)
         return false;
@@ -24,6 +33,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
     };
 
     const ApiFunc funcs[]{
+        OPTIONAL_API(ShowConsoleMsg), // first, since it reports the others
         REQUIRED_API(Audio_IsRunning),
         REQUIRED_API(GetAppVersion),
         OPTIONAL_API(GetAudioDeviceInfo),
@@ -74,8 +84,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
 
         if (func.required && !*func.ptr)
         {
-            fprintf(stderr, "[ReaLlm] Unable to import the following API function: %s\n",
-                    func.name);
+            ShowLoadFailure("this REAPER version is too old, since it has no ", func.name);
             return false;
         }
     }
@@ -89,13 +98,19 @@ extern "C"
                                                            reaper_plugin_info_t* rec) -> int
     {
         (void)hInstance;
-        if (rec != nullptr && loadAPI(rec->GetFunc))
+        if (rec != nullptr && LoadApi(rec->GetFunc))
         {
             if (rec->GetFunc("Llm_Do"))
+            {
+                ShowLoadFailure("another copy of the plug-in is already loaded", "");
                 return 0;
+            }
 
             if (reallm::ParseReaperVersion(GetAppVersion()) < 575)
+            {
+                ShowLoadFailure("it needs REAPER 5.75 or newer, but this is ", GetAppVersion());
                 return 0;
+            }
 
             reallm::Register();
             return 1;
