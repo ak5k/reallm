@@ -6,7 +6,9 @@ Cubase/Logic style low latency monitoring mode for REAPER. While enabled, restri
 
 Use `ReaLlm: REAPER Low latency monitoring` REAPER action list toggle to enable/disable low latency monitoring. Or map a toolbar, keyboard and/or MIDI shortcut for the action.
 
-- Every track on a monitored route, including buses and the master, ignores PDC while monitored, unless a script calls `Llm_SetKeepPdc(true)`.
+- Every track with plugins on a monitored route, including buses and the master, ignores PDC while monitored, unless a script calls `Llm_SetKeepPdc(true)`.
+- Plugins in a track's input FX chain are left alone, and their latency does not count.
+- The global automation override does not change which tracks count as monitored; a track's own automation mode does.
 - Plugins that ReaLlm bypasses are renamed to `llm <name>`, and its changes appear as `ReaLlm` undo steps. An undo while ReaLlm is off keeps the plugins enabled, but can bring back a value set with `Llm_SetParameterChange`; turn ReaLlm on and off once to restore it.
 - A plugin that its bypass envelope keeps enabled becomes 'safed', so it stays on even over the limit.
 - ReaLlm is always off when REAPER starts. Turn it off before saving, rendering, or sharing a project. After reopening a project that was saved while it was on, turn it on and off once to restore the plugins.

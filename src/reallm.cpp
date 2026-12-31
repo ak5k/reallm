@@ -1101,8 +1101,8 @@ static void SetMonitoringFX(bool enable)
 
 static const char* defstring_SetClearSafe =
     "void\0bool\0clear_manually_safed_fx\0"
-    "Set clear safe. Set clear_manually_safed_fx = true to clear manually safed fx, "
-    "or false to clear the fx names set with Llm_SetSafed.";
+    "Set clear safe. Set clear_manually_safed_fx = true to clear manually safed fx in the current "
+    "project, or false to clear the fx names set with Llm_SetSafed.";
 
 static void SetClearSafe(bool clearManuallySafedFx)
 {
@@ -1176,7 +1176,7 @@ static const char* defstring_GetPaths =
     "change. Paths are separated by semicolons. The string is truncated to pathStringOut_sz. "
     "1-based indexing is used. If no MediaTrack* start is provided, all "
     "monitored input tracks are used. If no MediaTrack* end is provided, all "
-    "hardware output tracks are used. If includeFx is true, the fx indices are "
+    "tracks with an unmuted hardware output are used. If includeFx is true, the fx indices are "
     "included.";
 
 static std::string FormatDisabledFx(const Track& track, const Project& project)
