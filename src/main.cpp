@@ -98,24 +98,19 @@ extern "C"
                                                            reaper_plugin_info_t* rec) -> int
     {
         (void)hInstance;
-        if (rec != nullptr && LoadApi(rec->GetFunc))
-        {
-            if (rec->GetFunc("Llm_Do"))
-            {
-                ShowLoadFailure("another copy of the plug-in is already loaded", "");
-                return 0;
-            }
+        if (rec == nullptr) // quit
+            return 0;
 
-            if (reallm::ParseReaperVersion(GetAppVersion()) < 575)
-            {
-                ShowLoadFailure("it needs REAPER 5.75 or newer, but this is ", GetAppVersion());
-                return 0;
-            }
-
-            reallm::Register();
+        // Stays loaded but idle when it can't start: REAPER 7.86 crashes on quit after an entry
+        // point returned 0.
+        if (!LoadApi(rec->GetFunc))
             return 1;
-        }
-        // quit
-        return 0;
+        if (rec->GetFunc("Llm_Do"))
+            ShowLoadFailure("another copy of the plug-in is already loaded", "");
+        else if (reallm::ParseReaperVersion(GetAppVersion()) < 575)
+            ShowLoadFailure("it needs REAPER 5.75 or newer, but this is ", GetAppVersion());
+        else
+            reallm::Register();
+        return 1;
     }
 }
