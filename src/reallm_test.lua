@@ -2216,23 +2216,22 @@ function tests.toggle_off_restores_fx_while_audio_is_stopped()
   equal(states, "11", "states")
 end
 
+-- ReaLlm sets an override of its own while it disables or restores fx.
 function tests.leaves_automation_override_alone()
-  local tracks = {}
-  for i = 1, 4 do
-    tracks[i] = addMonitoredTrack()
-    addReaFirs(tracks[i], 10)
-  end
+  local READ = 1
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
   limitToOneReaFir()
   equal(reaper.GetGlobalAutomationOverride(), AUTOMATION_OVERRIDE_NONE, "initial override")
-  turnOn()
-  local seen = {}
-  local start = reaper.time_precise()
-  while reaper.time_precise() - start < 2 do
-    seen[reaper.GetGlobalAutomationOverride()] = true
-    coroutine.yield()
+  for _, override in ipairs { AUTOMATION_OVERRIDE_NONE, READ } do
+    reaper.SetGlobalAutomationOverride(override)
+    turnOn()
+    waitStates(track, "10")
+    equal(reaper.GetGlobalAutomationOverride(), override, "override after disabling")
+    turnOff()
+    equal(fxStates(track), "11", "states after toggle off")
+    equal(reaper.GetGlobalAutomationOverride(), override, "override after restoring")
   end
-  equal(fxStates(tracks[4]), "1000000000", "states")
-  equal(seen[6], nil, "override visible between cycles")
 end
 
 function tests.does_not_dirty_an_idle_project()
