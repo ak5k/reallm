@@ -166,7 +166,7 @@ jobs:
             -B build
             -DCMAKE_BUILD_TYPE=${{ inputs.build_type }}
             -DCMAKE_OSX_ARCHITECTURES="$ARCH"
-            # The tooling and sanitizer jobs in ci.yml run clang-tidy.
+            # The tooling job in ci.yml runs clang-tidy.
             -DCLANG_TIDY_ENABLE=OFF
             -DWARNINGS_AS_ERRORS=ON
           )

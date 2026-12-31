@@ -76,80 +76,36 @@ jobs:
       - name: Test
         run: ctest --test-dir build/tooling --output-on-failure
 
-  sanitizer:
-    name: Sanitizer ${{ matrix.name }}
-    runs-on: ubuntu-latest
+  test-linux:
+    name: test-${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        preset: [asan, tsan]
+        os: [ubuntu-latest]
         include:
-          - name: ASAN+UBSAN+LSAN
-            build_dir: build/asan
-            c_flags: -fsanitize=address,undefined,leak -fno-omit-frame-pointer
-            cxx_flags: -fsanitize=address,undefined,leak -fno-omit-frame-pointer
-            exe_linker_flags: -fsanitize=address,undefined,leak
-            shared_linker_flags: -fsanitize=address,undefined,leak
-            requires_rtsan_probe: false
-          - name: TSAN
-            build_dir: build/tsan
-            c_flags: -fsanitize=thread -fno-omit-frame-pointer
-            cxx_flags: -fsanitize=thread -fno-omit-frame-pointer
-            exe_linker_flags: -fsanitize=thread
-            shared_linker_flags: -fsanitize=thread
-            requires_rtsan_probe: false
-          - name: RTSAN
-            build_dir: build/rtsan
-            c_flags: -fsanitize=realtime -fno-omit-frame-pointer
-            cxx_flags: -fsanitize=realtime -fno-omit-frame-pointer
-            exe_linker_flags: -fsanitize=realtime
-            shared_linker_flags: -fsanitize=realtime
-            requires_rtsan_probe: true
-    env:
-      ARCH: x86_64
+          # The realtime sanitizer needs Clang 20 or later.
+          - preset: rtsan
+            os: ubuntu-26.04
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Probe realtime sanitizer support
-        if: matrix.requires_rtsan_probe
-        id: rtsan-probe
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > /tmp/rtsan_probe.cpp << 'EOF'
-          int main() { return 0; }
-          EOF
+      - name: Cache CMake deps
+        uses: actions/cache@v6
+        with:
+          path: build/${{ matrix.preset }}/_deps
+          key: test-${{ matrix.preset }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
 
-          if clang++ -fsanitize=realtime /tmp/rtsan_probe.cpp -o /tmp/rtsan_probe >/dev/null 2>&1; then
-            echo "supported=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "supported=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang
 
       - name: Configure
-        if: ${{ !matrix.requires_rtsan_probe || steps.rtsan-probe.outputs.supported == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -B ${{ matrix.build_dir }} -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DWARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_C_FLAGS="${{ matrix.c_flags }}" \
-            -DCMAKE_CXX_FLAGS="${{ matrix.cxx_flags }}" \
-            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.exe_linker_flags }}" \
-            -DCMAKE_SHARED_LINKER_FLAGS="${{ matrix.shared_linker_flags }}"
+        run: cmake --preset ${{ matrix.preset }}
 
       - name: Build
-        if: ${{ !matrix.requires_rtsan_probe || steps.rtsan-probe.outputs.supported == 'true' }}
-        run: cmake --build ${{ matrix.build_dir }}
+        run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
-        if: ${{ !matrix.requires_rtsan_probe || steps.rtsan-probe.outputs.supported == 'true' }}
-        run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
-
-      - name: RTSAN unavailable note
-        if: ${{ matrix.requires_rtsan_probe && steps.rtsan-probe.outputs.supported != 'true' }}
-        run: |
-          echo "RTSAN is not supported by this LLVM toolchain; skipping job payload."
+        run: ctest --preset ${{ matrix.preset }} -j
