@@ -14,6 +14,6 @@ int ParseReaperVersion(const char* text)
         return 0;
     int tens = rest[1] - '0';
     int ones = isdigit((unsigned char)rest[2]) ? rest[2] - '0' : 0;
-    return major * 100 + tens * 10 + ones;
+    return (major * 100) + (tens * 10) + ones;
 }
 } // namespace reallm
