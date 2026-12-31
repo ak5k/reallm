@@ -162,6 +162,15 @@ static bool StartsWith(const std::string& text, const char* prefix)
     return text.compare(0, strlen(prefix), prefix) == 0;
 }
 
+// Scripts can read the name of an fx, and set it as safe, while ReaLlm has the fx disabled.
+static std::string RemovePrefixFromName(const std::string& name)
+{
+    size_t prefixSize = strlen(DISABLED_PREFIX);
+    if (!StartsWith(name, DISABLED_PREFIX) || name.size() == prefixSize)
+        return name;
+    return name.substr(prefixSize);
+}
+
 static std::vector<std::string> Split(const std::string& text, char separator)
 {
     std::vector<std::string> parts;
@@ -214,9 +223,10 @@ static void SaveText(ReaProject* project, const char* key, const std::string& te
 
 static std::string DescribeParameterChanges(const std::string& fxName)
 {
+    std::string name = RemovePrefixFromName(fxName);
     std::vector<ParameterChange> changes;
     for (const ParameterChange& change : parameterChanges)
-        if (fxName.find(change.fxName) != std::string::npos)
+        if (name.find(change.fxName) != std::string::npos)
             changes.push_back(change);
     return FormatParameterChanges(changes);
 }
@@ -388,8 +398,9 @@ static void ReadFx(MediaTrack* track, int index, Project* project)
 
     fx.latency = (int)strtol(GetFxConfig(track, index, "pdc").c_str(), nullptr, 10);
     fx.enabled = TrackFX_GetEnabled(track, index);
+    std::string name = RemovePrefixFromName(fx.name);
     for (const std::string& safeName : safeFxNames)
-        if (fx.name.find(safeName) != std::string::npos)
+        if (name.find(safeName) != std::string::npos)
             fx.safeByName = true;
     project->fxs.push_back(fx);
 }
@@ -1126,10 +1137,11 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
     if (!fxName || !std::isfinite(val1) || !std::isfinite(val2))
         return;
 
+    std::string name = RemovePrefixFromName(fxName);
     for (int i = 0; i < (int)parameterChanges.size(); i++)
     {
         ParameterChange& change = parameterChanges[i];
-        if (change.fxName != fxName || change.parameterIndex != parameterIndex)
+        if (change.fxName != name || change.parameterIndex != parameterIndex)
             continue;
         // Keep its place, since fx whose changes read differently get the original values first.
         change.val1 = val1;
@@ -1139,7 +1151,7 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
         return;
     }
     if (val1 != val2)
-        parameterChanges.push_back(ParameterChange{fxName, parameterIndex, val1, val2});
+        parameterChanges.push_back(ParameterChange{name, parameterIndex, val1, val2});
 }
 
 static const char* defstring_SetKeepPdc =
@@ -1255,9 +1267,9 @@ static void SetSafed(const char* fxName, bool isSet)
     if (!fxName)
         return;
     if (isSet)
-        safeFxNames.insert(fxName);
+        safeFxNames.insert(RemovePrefixFromName(fxName));
     else
-        safeFxNames.erase(fxName);
+        safeFxNames.erase(RemovePrefixFromName(fxName));
 }
 
 static const char* defstring_GetVersion =

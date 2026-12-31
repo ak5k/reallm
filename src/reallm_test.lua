@@ -869,6 +869,43 @@ function tests.safe_name_reenables_fx_disabled_earlier()
   waitStates(track, "11")
 end
 
+-- A script can read the name while ReaLlm has the fx disabled.
+function tests.safe_name_with_the_prefix_protects_fx()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  rename(track, 1, "Keep me")
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  local _, name = reaper.TrackFX_GetFXName(track, 1)
+  equal(name, "llm Keep me", "name while disabled")
+  reaper.Llm_SetSafed(name, true)
+  waitStates(track, "11")
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1 do
+    equal(fxStates(track), "11", "stable states")
+    coroutine.yield()
+  end
+  reaper.Llm_SetSafed(name, false)
+  waitStates(track, "10")
+end
+
+function tests.names_do_not_match_the_prefix()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  rename(track, 1, "Comp")
+  limitToOneReaFir()
+  turnOn()
+  waitStates(track, "10")
+  reaper.Llm_SetSafed("ll", true)
+  reaper.Llm_SetParameterChange("llm", 4, 0.75, 0.25)
+  local start = reaper.time_precise()
+  while reaper.time_precise() - start < 1 do
+    equal(fxStates(track), "10", "states")
+    coroutine.yield()
+  end
+end
+
 -- Chains with plugins that the user bypassed ---------------------------------
 
 function tests.mixed_chain_keeps_every_user_choice()
