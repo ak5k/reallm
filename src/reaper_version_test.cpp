@@ -25,9 +25,11 @@ TEST(ReaperVersionTest, OtherTextIsNoVersion)
 
 TEST(ReaperVersionTest, DoesNotDependOnTheDecimalSeparator)
 {
+    // NOLINTBEGIN(concurrency-mt-unsafe): the test has only one thread
     if (!setlocale(LC_NUMERIC, "fi-FI") && !setlocale(LC_NUMERIC, "fi_FI.UTF-8"))
         GTEST_SKIP() << "This system has no locale with a decimal comma.";
     int version = reallm::ParseReaperVersion("7.86/x64");
     setlocale(LC_NUMERIC, "C");
+    // NOLINTEND(concurrency-mt-unsafe)
     EXPECT_EQ(version, 786);
 }
