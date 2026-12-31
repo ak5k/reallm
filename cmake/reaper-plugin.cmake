@@ -30,6 +30,21 @@ if(NOT _reaper_sdk_source_dir OR NOT EXISTS "${_reaper_sdk_source_dir}/sdk")
     )
 endif()
 
+# Both follow a branch, so the log has to tell what a build contains.
+foreach(
+    _dependency_dir
+    IN
+    ITEMS "${_wdl_source_dir}" "${_reaper_sdk_source_dir}"
+)
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} log -1 --format=%H
+        WORKING_DIRECTORY "${_dependency_dir}"
+        OUTPUT_VARIABLE _dependency_commit
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    message(STATUS "${_dependency_dir} commit: ${_dependency_commit}")
+endforeach()
+
 # FindWDL.cmake resolves from this variable.
 set(WDL_ROOT_DIR "${_wdl_source_dir}")
 find_package(WDL REQUIRED)
