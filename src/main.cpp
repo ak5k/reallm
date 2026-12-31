@@ -62,6 +62,7 @@ static bool loadAPI(void* (*getFunc)(const char*))
         REQUIRED_API(Undo_CanRedo2),
         REQUIRED_API(Undo_CanUndo2),
         REQUIRED_API(Undo_EndBlock2),
+        REQUIRED_API(ValidatePtr2),
         REQUIRED_API(guidToString),
         REQUIRED_API(plugin_register),
         REQUIRED_API(time_precise),

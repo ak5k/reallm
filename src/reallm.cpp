@@ -27,6 +27,7 @@
 #define TICKS_PER_CYCLE 3
 #define UNDO_SETTLE_CYCLES 5       // until plugins report their latency after an undo
 #define LATENCY_SETTLE_SECONDS 0.5 // until a plugin reports its latency after a parameter change
+#define MAX_RESTORE_ATTEMPTS 3     // when the user moves fx while ReaLlm restores them
 #define MAX_ROUNDING 0.05          // of a normalized parameter value
 #define TEXT_SIZE 2048
 #define MAX_SAVED_TEXT_SIZE (16 * 1024 * 1024) // more means that the project file is damaged
@@ -108,6 +109,7 @@ enum FxAction : unsigned char
 class Fx
 {
 public:
+    ReaProject* project{nullptr};
     MediaTrack* track{nullptr};
     int index{0};
     std::string guid;
@@ -196,6 +198,23 @@ static std::string GetFxConfig(MediaTrack* track, int fxIndex, const char* name)
     char buffer[TEXT_SIZE] = "";
     TrackFX_GetNamedConfigParm(track, fxIndex, name, buffer, TEXT_SIZE);
     return buffer;
+}
+
+static std::string GetFxGuid(MediaTrack* track, int fxIndex)
+{
+    GUID* guid = TrackFX_GetFXGUID(track, fxIndex);
+    char buffer[64] = "";
+    if (guid)
+        guidToString(guid, buffer);
+    return buffer;
+}
+
+// A plugin can show a message box when it is changed, and the user can delete or move any fx until
+// that call returns.
+static bool IsInPlace(const Fx& fx)
+{
+    return ValidatePtr2(fx.project, fx.track, "MediaTrack*") &&
+           GetFxGuid(fx.track, fx.index) == fx.guid;
 }
 
 // Project state ---------------------------------------------------------------------------------
@@ -386,13 +405,12 @@ static bool HasHardwareOutput(MediaTrack* track)
 static void ReadFx(MediaTrack* track, int index, Project* project)
 {
     Fx fx;
+    fx.project = project->handle;
     fx.track = track;
     fx.index = index;
+    fx.guid = GetFxGuid(track, index);
 
     char buffer[TEXT_SIZE] = "";
-    guidToString(TrackFX_GetFXGUID(track, index), buffer);
-    fx.guid = buffer;
-    buffer[0] = '\0';
     TrackFX_GetFXName(track, index, buffer, TEXT_SIZE);
     fx.name = buffer;
 
@@ -659,8 +677,9 @@ static void RemovePrefix(Fx* fx)
 static void ApplyParameterChanges(Fx* fx, bool disable)
 {
     for (const ParameterChange& change : ParseParameterChanges(fx->activeChanges))
-        TrackFX_SetParamNormalized(fx->track, fx->index, change.parameterIndex,
-                                   disable ? change.val1 : change.val2);
+        if (IsInPlace(*fx))
+            TrackFX_SetParamNormalized(fx->track, fx->index, change.parameterIndex,
+                                       disable ? change.val1 : change.val2);
 }
 
 static void DisableFx(Fx* fx)
@@ -674,10 +693,11 @@ static void DisableFx(Fx* fx)
     else
     {
         ApplyParameterChanges(fx, true);
-        if (!fx->enabled) // the changes replace an earlier bypass
+        if (!fx->enabled && IsInPlace(*fx)) // the changes replace an earlier bypass
             TrackFX_SetEnabled(fx->track, fx->index, true);
     }
-    AddPrefix(fx);
+    if (IsInPlace(*fx))
+        AddPrefix(fx);
 }
 
 static void RestoreFx(Fx* fx)
@@ -687,7 +707,8 @@ static void RestoreFx(Fx* fx)
     else
         ApplyParameterChanges(fx, false);
     fx->controlled = false;
-    RemovePrefix(fx);
+    if (IsInPlace(*fx))
+        RemovePrefix(fx);
 }
 
 static void ChooseFxActions(Project* project, bool monitoring)
@@ -729,7 +750,8 @@ static std::string DescribeFxActions(const Project& project)
     return text;
 }
 
-static void ApplyFxActions(Project* project, bool needsUndoStep)
+// Returns false when an fx was deleted or moved meanwhile.
+static bool ApplyFxActions(Project* project, bool needsUndoStep)
 {
     for (Fx& fx : project->fxs)
     {
@@ -739,22 +761,30 @@ static void ApplyFxActions(Project* project, bool needsUndoStep)
             RemovePrefix(&fx);
     }
     if (DescribeFxActions(*project).empty() && !needsUndoStep)
-        return;
+        return true;
 
     Undo_BeginBlock2(project->handle);
     PreventUIRefresh(1);
     int automationOverride = GetGlobalAutomationOverride();
     SetGlobalAutomationOverride(AUTOMATION_OVERRIDE_TRIM_READ);
+    bool areAllInPlace = true;
     for (Fx& fx : project->fxs)
     {
-        if (fx.action == FX_DISABLE)
-            DisableFx(&fx);
-        else if (fx.action == FX_RESTORE)
-            RestoreFx(&fx);
+        if (fx.action != FX_DISABLE && fx.action != FX_RESTORE)
+            continue;
+        if (IsInPlace(fx))
+        {
+            if (fx.action == FX_DISABLE)
+                DisableFx(&fx);
+            else
+                RestoreFx(&fx);
+        }
+        areAllInPlace = areAllInPlace && IsInPlace(fx);
     }
     SetGlobalAutomationOverride(automationOverride);
     PreventUIRefresh(-1);
     Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
+    return areAllInPlace;
 }
 
 // Call once per cycle. True when the user went back in the undo history to just before one of
@@ -835,21 +865,30 @@ static bool CheckProjectState(ReaProject* handle, RestoredProject* project)
     return redoStep || isRedone;
 }
 
+// Returns false when an fx was deleted or moved meanwhile.
+static bool RestoreProject(ReaProject* handle)
+{
+    Project project = ReadProject(handle);
+    UpdateChainPdcModes(&project);
+    ChooseFxActions(&project, false);
+    // The last undo step must not have PDC modes that ReaLlm set. Keep steps that can be redone.
+    auto pdcRestoreCount = pdcRestoreCounts.find(handle);
+    bool needsUndoStep = !Undo_CanRedo2(handle) && pdcRestoreCount != pdcRestoreCounts.end() &&
+                         pdcRestoreCount->second == GetProjectStateChangeCount(handle);
+    if (!ApplyFxActions(&project, needsUndoStep))
+        return false; // the saved state still tells which fx to restore
+    SaveFxState(&project, false);
+    return true;
+}
+
 // Needs no audio device, since the user can turn ReaLlm off while audio is stopped.
 static void RestoreAllProjects()
 {
     for (int i = 0; ReaProject* handle = EnumProjects(i, nullptr, 0); i++)
     {
-        Project project = ReadProject(handle);
-        UpdateChainPdcModes(&project);
-        ChooseFxActions(&project, false);
-        // The last undo step must not have PDC modes that ReaLlm set. Keep steps that can be
-        // redone.
-        auto pdcRestoreCount = pdcRestoreCounts.find(handle);
-        bool needsUndoStep = !Undo_CanRedo2(handle) && pdcRestoreCount != pdcRestoreCounts.end() &&
-                             pdcRestoreCount->second == GetProjectStateChangeCount(handle);
-        ApplyFxActions(&project, needsUndoStep);
-        SaveFxState(&project, false);
+        for (int attempt = 0; attempt < MAX_RESTORE_ATTEMPTS; attempt++)
+            if (RestoreProject(handle))
+                break;
         CheckProjectState(handle, &restoredProjects[handle]);
     }
 }
@@ -898,7 +937,8 @@ static void RestorePdcModesAfterUndo(const Project& project, bool isUndoOrRedo)
     bool canReadMode = reaperVersion >= VERSION_READ_PDC_MODE;
     for (const Track& track : project.tracks)
     {
-        if (TrackFX_GetCount(track.handle) == 0)
+        if (!ValidatePtr2(project.handle, track.handle, "MediaTrack*") ||
+            TrackFX_GetCount(track.handle) == 0)
             continue;
         char replacedMode[TEXT_SIZE] = "";
         GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, false);
@@ -938,12 +978,13 @@ static void RestoreAfterUndo()
             if (fx.index < MONITORING_FX_OFFSET) // the others have no undo
                 mustEnable.push_back(fx.controlled && !fx.enabled && fx.activeChanges.empty());
         }
-        if (std::find(mustEnable.begin(), mustEnable.end(), true) != mustEnable.end())
+        if (std::find(mustEnable.begin(), mustEnable.end(), true) != mustEnable.end() &&
+            ValidatePtr2(handle, track.handle, "MediaTrack*"))
             EnableFxInTrackState(track, mustEnable);
     }
     // Restoring a parameter value adds an undo step. The prefix stays as a sign of a changed value.
     for (Fx& fx : project.fxs)
-        if (StartsWith(fx.name, DISABLED_PREFIX) && fx.activeChanges.empty())
+        if (StartsWith(fx.name, DISABLED_PREFIX) && fx.activeChanges.empty() && IsInPlace(fx))
             RemovePrefix(&fx);
     RestorePdcModesAfterUndo(project, isUndoOrRedo);
 }
