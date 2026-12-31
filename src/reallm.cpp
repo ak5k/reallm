@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <WDL/wdltypes.h>
@@ -306,13 +307,22 @@ static void LoadFxState(Project* project)
     GetProjExtState(project->handle, STATE_SECTION, "reallm_sz", buffer, sizeof(buffer));
     project->hasOldState = !project->hasFormat && buffer[0] != '\0';
 
+    // The fields by GUID, kept while the text stays the same.
+    static std::string parsedText;
+    static std::unordered_map<std::string, std::vector<std::string>> entries;
     project->savedFxs = LoadText(project->handle, "reallm");
-    std::unordered_map<std::string, std::vector<std::string>> entries;
-    for (const std::string& entry : Split(project->savedFxs, ';'))
+    if (parsedText != project->savedFxs)
     {
-        std::vector<std::string> fields = Split(entry, ',');
-        if (fields.size() >= 3)
-            entries[fields[0]] = fields;
+        parsedText = project->savedFxs;
+        entries.clear();
+        for (const std::string& entry : Split(parsedText, ';'))
+        {
+            std::vector<std::string> fields = Split(entry, ',');
+            if (fields.size() < 3)
+                continue;
+            std::string guid = fields[0];
+            entries[guid] = std::move(fields);
+        }
     }
 
     bool isStarted = startedProjects.count(project->handle) > 0;
@@ -321,7 +331,9 @@ static void LoadFxState(Project* project)
         auto entry = entries.find(fx.guid);
         if (entry != entries.end())
         {
-            LoadFxEntry(entry->second, isStarted, &fx);
+            // A copy, since reading a parameter can run another cycle, which replaces the entries.
+            std::vector<std::string> fields = entry->second;
+            LoadFxEntry(fields, isStarted, &fx);
         }
         else if (StartsWith(fx.name, DISABLED_PREFIX))
         {
@@ -418,7 +430,7 @@ static void ReadFx(MediaTrack* track, int index, Project* project)
     for (const std::string& safeName : safeFxNames)
         if (name.find(safeName) != std::string::npos)
             fx.safeByName = true;
-    project->fxs.push_back(fx);
+    project->fxs.push_back(std::move(fx));
 }
 
 static void ReadTrack(MediaTrack* mediaTrack, Project* project)

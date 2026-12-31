@@ -367,6 +367,25 @@ TEST_F(ReallmTest, FxCanBeMovedWhileFxAreRestored)
     EXPECT_FALSE(HasPrefix(*track));
 }
 
+// A script or another copy of the project can replace the saved text at any time.
+TEST_F(ReallmTest, FollowsChangesOfTheSavedState)
+{
+    FakeTrack* track = AddTrack(true, {1000});
+    RunAction();
+    RunCycle();
+    std::string disabledState = fake->projectState["reallm"];
+    track->fxs[0].enabled = true;
+    RunCycle();
+    RunCycle();
+    EXPECT_EQ(DescribeFx(*track), "1000") << "not safe";
+
+    fake->projectState["reallm"] = "";
+    RunCycle();
+    EXPECT_EQ(DescribeFx(*track), "(1000)") << "still safe";
+    EXPECT_EQ(fake->projectState["reallm"], disabledState);
+    RunAction();
+}
+
 // Each of these reads takes time in every cycle, and most tracks of a project are not monitored.
 TEST_F(ReallmTest, ReadsNoFxSettingsOfUnmonitoredTracks)
 {
