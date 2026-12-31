@@ -1,6 +1,7 @@
 #include "reallm.h"
 #include "network.h"
 #include "reaper_vararg.h"
+#include "reaper_version.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -33,10 +34,11 @@
 #define SAVED_SAFE "1"
 #define SAVED_KEPT "2"
 
-// REAPER versions that added chain PDC, ignoring PDC, and reading a track's PDC mode.
-#define VERSION_CHAIN_PDC 6.20
-#define VERSION_IGNORE_PDC 6.72
-#define VERSION_READ_PDC_MODE 7.06
+// REAPER versions, as from ParseReaperVersion(), that added chain PDC, ignoring PDC, and reading a
+// track's PDC mode.
+#define VERSION_CHAIN_PDC 620
+#define VERSION_IGNORE_PDC 672
+#define VERSION_READ_PDC_MODE 706
 
 // Track data that holds the PDC mode which ReaLlm replaced. It follows the track through undo,
 // redo, and duplication, just like the mode itself.
@@ -61,7 +63,7 @@ static bool isOn{false};
 static bool isBusy{false};
 static bool isRestoreDue{false};
 static bool isClearSafeDue{false};
-static double reaperVersion{0};
+static int reaperVersion{0};
 
 // Projects that have had a cycle since the last toggle. Only compared, since they can be closed.
 static std::unordered_set<ReaProject*> startedProjects;
@@ -1309,7 +1311,7 @@ static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOu
 
 void Register()
 {
-    reaperVersion = std::stod(GetAppVersion());
+    reaperVersion = ParseReaperVersion(GetAppVersion());
 
     commandId = plugin_register("custom_action", &action);
     plugin_register("toggleaction", (void*)OnToggleActionState);

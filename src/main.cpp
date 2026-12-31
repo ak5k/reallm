@@ -1,8 +1,7 @@
 #include <stdio.h>
 
-#include <string>
-
 #include "reallm.h"
+#include "reaper_version.h"
 
 #define REAPERAPI_IMPLEMENT
 
@@ -94,8 +93,7 @@ extern "C"
             if (rec->GetFunc("Llm_Do"))
                 return 0;
 
-            auto version = std::stod(GetAppVersion());
-            if (version < 5.75)
+            if (reallm::ParseReaperVersion(GetAppVersion()) < 575)
                 return 0;
 
             reallm::Register();
