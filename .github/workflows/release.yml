@@ -99,11 +99,19 @@ jobs:
         env:
           IS_UPDATE: ${{ steps.existing.outputs.is_update }}
           EXISTING_TAG: ${{ steps.existing.outputs.existing_tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$IS_UPDATE" == "true" ]]; then
             tag="$EXISTING_TAG"
           else
             tag=$(git tag --points-at HEAD | grep '^v' | head -1)
+          fi
+          # Without new commits this is the tag of the last release, so there is nothing to build.
+          if [[ "$IS_UPDATE" != "true" && -n "$tag" ]] &&
+              state=$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease') &&
+              [[ "$state" == "false" ]]; then
+            echo "::notice::Release $tag is already published and there is nothing new to release."
+            tag=""
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "is_update=$IS_UPDATE" >> "$GITHUB_OUTPUT"
@@ -207,7 +215,7 @@ jobs:
     needs: [prepare-release, build-release-assets]
     if: needs.prepare-release.outputs.released == 'true'
     steps:
-      # A run without new commits finds the tag of the last release again.
+      # Someone may have published the draft during the build.
       - name: Refuse to touch a published release
         env:
           GH_TOKEN: ${{ github.token }}
