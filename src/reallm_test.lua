@@ -326,6 +326,23 @@ function tests.ignores_muted_sends()
   equal(fxStates(bus), "1", "bus")
 end
 
+function tests.ignores_muted_hardware_outputs()
+  local HARDWARE_OUTPUT = 1
+  local source = addTrackInto(nil, "source")
+  monitor(source)
+  local output = reaper.CreateTrackSend(source, nil)
+  addReaFirs(source, 2)
+  limitToOneReaFir()
+  turnOn()
+  waitStates(source, "10")
+  equal(reaper.Llm_GetPaths(false, nil, nil), "1", "paths")
+  reaper.SetTrackSendInfo_Value(source, HARDWARE_OUTPUT, output, "B_MUTE", 1)
+  waitStates(source, "11")
+  equal(reaper.Llm_GetPaths(false, nil, nil), "", "paths while muted")
+  reaper.CreateTrackSend(source, nil)
+  waitStates(source, "10")
+end
+
 function tests.fx_disabled_on_one_path_adds_no_latency_to_another()
   local slow = addMonitoredTrack("slow")
   local fast = addMonitoredTrack("fast")

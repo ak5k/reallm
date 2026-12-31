@@ -364,6 +364,14 @@ static bool IsInput(MediaTrack* track)
     return trackName && strstr(trackName, "Llm");
 }
 
+static bool HasHardwareOutput(MediaTrack* track)
+{
+    for (int i = 0; i < GetTrackNumSends(track, 1); i++)
+        if (GetTrackSendInfo_Value(track, 1, i, "B_MUTE") == 0)
+            return true;
+    return false;
+}
+
 static void ReadFx(MediaTrack* track, int index, Project* project)
 {
     Fx fx;
@@ -403,7 +411,7 @@ static void ReadTrack(MediaTrack* mediaTrack, Project* project)
     ReadSends(mediaTrack, project);
     if (IsInput(mediaTrack))
         project->inputs.push_back(mediaTrack);
-    if (GetTrackNumSends(mediaTrack, 1) > 0)
+    if (HasHardwareOutput(mediaTrack))
         project->outputs.push_back(mediaTrack);
 }
 
