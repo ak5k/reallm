@@ -199,6 +199,18 @@ function tests.a_limit_that_is_not_a_number_is_ignored()
   equal(fxStates(track), "100", "states")
 end
 
+function tests.parameter_values_that_are_not_finite_are_ignored()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  for _, value in ipairs { 0 / 0, math.huge, -math.huge } do
+    reaper.Llm_SetParameterChange(REAFIR, 4, value, 0.25)
+    reaper.Llm_SetParameterChange(REAFIR, 4, 0.75, value)
+  end
+  turnOn()
+  waitStates(track, "10")
+end
+
 function tests.negative_limits_count_as_positive()
   local track = addMonitoredTrack()
   addReaFirs(track, 3)
@@ -2240,6 +2252,22 @@ function tests.survives_moving_and_deleting_fx_while_running()
   for i, track in ipairs(tracks) do
     assert(not fxStates(track):find("0"), "disabled fx left on track " .. i)
   end
+end
+
+function tests.survives_a_damaged_project_state()
+  local track = addMonitoredTrack()
+  addReaFirs(track, 2)
+  limitToOneReaFir()
+  for _, size in ipairs { "2147483647", "2147483646", "99999999999999999999", "-1", "x" } do
+    reaper.SetProjExtState(0, "ak5k", "reallm_sz", size)
+    equal(reaper.Llm_GetSafed(), "", "safe list with size " .. size)
+  end
+  turnOn()
+  waitStates(track, "10")
+  settle()
+  equal(fxStates(track), "10", "stable states")
+  turnOff()
+  equal(fxStates(track), "11", "states after toggle off")
 end
 
 -- Project tabs ---------------------------------------------------------------

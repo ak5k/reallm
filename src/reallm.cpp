@@ -29,6 +29,7 @@
 #define LATENCY_SETTLE_SECONDS 0.5 // until a plugin reports its latency after a parameter change
 #define MAX_ROUNDING 0.05          // of a normalized parameter value
 #define TEXT_SIZE 2048
+#define MAX_SAVED_TEXT_SIZE (16 * 1024 * 1024) // more means that the project file is damaged
 
 // Saved states of an fx that ReaLlm disabled. Kept is a safe fx while ReaLlm is off.
 #define SAVED_DISABLED "0"
@@ -196,7 +197,7 @@ static std::string LoadText(ReaProject* project, const char* key)
     GetProjExtState(project, STATE_SECTION, (std::string(key) + "_sz").c_str(), sizeText,
                     sizeof(sizeText));
     int size = (int)strtol(sizeText, nullptr, 10);
-    if (size <= 0)
+    if (size <= 0 || size > MAX_SAVED_TEXT_SIZE)
         return "";
 
     std::vector<char> buffer(size + 1, '\0');
@@ -1122,6 +1123,8 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
         parameterChanges.clear();
         return;
     }
+    if (!fxName || !std::isfinite(val1) || !std::isfinite(val2))
+        return;
 
     for (int i = 0; i < (int)parameterChanges.size(); i++)
     {
@@ -1249,6 +1252,8 @@ static const char* defstring_SetSafed =
 
 static void SetSafed(const char* fxName, bool isSet)
 {
+    if (!fxName)
+        return;
     if (isSet)
         safeFxNames.insert(fxName);
     else
