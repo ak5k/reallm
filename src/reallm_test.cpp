@@ -2,6 +2,7 @@
 // tests are in reallm_test.lua.
 #include "reallm.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -44,6 +45,7 @@ public:
 
 typedef void (*UserAction)();
 
+// The project in the current tab, and what REAPER does while it is there
 class FakeReaper
 {
 public:
@@ -57,6 +59,7 @@ public:
 };
 
 static FakeReaper* fake = nullptr;
+static std::vector<FakeReaper*> openProjects; // by tab
 static std::unordered_map<std::string, void*> registered;
 
 static FakeTrack* GetFakeTrack(MediaTrack* handle)
@@ -72,14 +75,29 @@ static FakeFx* GetFakeFx(MediaTrack* handle, int index)
     return index >= 0 && index < (int)track->fxs.size() ? &track->fxs[index] : nullptr;
 }
 
-static ReaProject* GetProject()
+static bool IsFakeProjectOpen(void* project)
 {
-    return (ReaProject*)fake;
+    return std::find(openProjects.begin(), openProjects.end(), project) != openProjects.end();
+}
+
+static FakeReaper* GetFakeProject(ReaProject* handle)
+{
+    EXPECT_TRUE(IsFakeProjectOpen(handle)) << "ReaLlm used a closed project";
+    return (FakeReaper*)handle;
+}
+
+static ReaProject* FakeEnumProjects(int index, char* /*path*/, int /*pathSize*/)
+{
+    if (index < 0)
+        return (ReaProject*)fake;
+    return index < (int)openProjects.size() ? (ReaProject*)openProjects[index] : nullptr;
 }
 
 static bool FakeValidatePointer(ReaProject* project, void* pointer, const char* type)
 {
-    EXPECT_EQ(project, GetProject());
+    if (strcmp(type, "ReaProject*") == 0)
+        return IsFakeProjectOpen(pointer);
+    GetFakeProject(project);
     EXPECT_STREQ(type, "MediaTrack*");
     return !((FakeTrack*)pointer)->isDeleted;
 }
@@ -108,16 +126,16 @@ static bool FakeGetSetTrackText(MediaTrack* handle, const char* /*name*/, char* 
     return true;
 }
 
-static int FakeGetProjectState(ReaProject* /*project*/, const char* /*section*/, const char* key,
+static int FakeGetProjectState(ReaProject* project, const char* /*section*/, const char* key,
                                char* text, int textSize)
 {
-    return snprintf(text, textSize, "%s", fake->projectState[key].c_str());
+    return snprintf(text, textSize, "%s", GetFakeProject(project)->projectState[key].c_str());
 }
 
-static int FakeSetProjectState(ReaProject* /*project*/, const char* /*section*/, const char* key,
+static int FakeSetProjectState(ReaProject* project, const char* /*section*/, const char* key,
                                const char* text)
 {
-    fake->projectState[key] = text;
+    GetFakeProject(project)->projectState[key] = text;
     return 0;
 }
 
@@ -187,24 +205,35 @@ static bool FakeGetAudioDeviceInfo(const char* /*name*/, char* text, int textSiz
     return true;
 }
 
+static bool IsFakeMaster(MediaTrack* track)
+{
+    for (FakeReaper* project : openProjects)
+        if ((FakeTrack*)track == project->master.get())
+            return true;
+    return false;
+}
+
 static void InstallFakeApi()
 {
     Audio_IsRunning = [] { return 1; };
     GetAppVersion = [] { return "7.86/x64"; };
     GetAudioDeviceInfo = FakeGetAudioDeviceInfo;
     GetGlobalAutomationOverride = [] { return -1; };
-    GetMasterTrack = [](ReaProject*) { return (MediaTrack*)fake->master.get(); };
-    CountTracks = [](ReaProject*) { return (int)fake->tracks.size(); };
-    EnumProjects = [](int index, char*, int) { return index < 1 ? GetProject() : nullptr; };
+    GetMasterTrack = [](ReaProject* project)
+    { return (MediaTrack*)GetFakeProject(project)->master.get(); };
+    CountTracks = [](ReaProject* project) { return (int)GetFakeProject(project)->tracks.size(); };
+    EnumProjects = FakeEnumProjects;
     GetProjExtState = FakeGetProjectState;
-    GetProjectStateChangeCount = [](ReaProject*) { return fake->undoStepCount; };
+    GetProjectStateChangeCount = [](ReaProject* project)
+    { return GetFakeProject(project)->undoStepCount; };
     GetSetMediaTrackInfo = FakeGetSetTrackInfo;
     GetSetMediaTrackInfo_String = FakeGetSetTrackText;
-    GetTrack = [](ReaProject*, int index) { return (MediaTrack*)fake->tracks[index].get(); };
+    GetTrack = [](ReaProject* project, int index)
+    { return (MediaTrack*)GetFakeProject(project)->tracks[index].get(); };
     GetTrackAutomationMode = [](MediaTrack*) { return 0; };
     // Only the master has a hardware output, and there are no other sends.
     GetTrackNumSends = [](MediaTrack* track, int category)
-    { return category > 0 && (FakeTrack*)track == fake->master.get() ? 1 : 0; };
+    { return category > 0 && IsFakeMaster(track) ? 1 : 0; };
     GetTrackSendInfo_Value = [](MediaTrack*, int, int, const char*) { return 0.0; };
     PreventUIRefresh = [](int) {};
     SetGlobalAutomationOverride = [](int) {};
@@ -218,10 +247,19 @@ static void InstallFakeApi()
     TrackFX_GetRecCount = [](MediaTrack*) { return 0; };
     TrackFX_SetEnabled = FakeSetFxEnabled;
     TrackFX_SetNamedConfigParm = FakeSetFxConfig;
-    Undo_BeginBlock2 = [](ReaProject*) {};
-    Undo_CanRedo2 = [](ReaProject*) -> const char* { return nullptr; };
-    Undo_CanUndo2 = [](ReaProject*) -> const char* { return nullptr; };
-    Undo_EndBlock2 = [](ReaProject*, const char*, int) { fake->undoStepCount++; };
+    Undo_BeginBlock2 = [](ReaProject* project) { GetFakeProject(project); };
+    Undo_CanRedo2 = [](ReaProject* project) -> const char*
+    {
+        GetFakeProject(project);
+        return nullptr;
+    };
+    Undo_CanUndo2 = [](ReaProject* project) -> const char*
+    {
+        GetFakeProject(project);
+        return nullptr;
+    };
+    Undo_EndBlock2 = [](ReaProject* project, const char*, int)
+    { GetFakeProject(project)->undoStepCount++; };
     ValidatePtr2 = FakeValidatePointer;
     guidToString = FakeGuidToString;
     plugin_register = FakeRegister;
@@ -234,6 +272,8 @@ protected:
     void SetUp() override
     {
         reaper.master = std::make_unique<FakeTrack>();
+        otherTab.master = std::make_unique<FakeTrack>();
+        openProjects = {&reaper};
         fake = &reaper;
         InstallFakeApi();
         if (registered.empty())
@@ -241,6 +281,7 @@ protected:
     }
 
     FakeReaper reaper;
+    FakeReaper otherTab; // open it by adding it to openProjects
 };
 
 static FakeTrack* AddTrack(bool isArmed, const std::vector<int>& latencies)
@@ -265,6 +306,16 @@ static void DeleteFakeTrack(int index)
     fake->tracks[index]->isDeleted = true;
     fake->deletedTracks.push_back(std::move(fake->tracks[index]));
     fake->tracks.erase(fake->tracks.begin() + index);
+}
+
+// The next tab becomes the current one.
+static void CloseCurrentProject()
+{
+    for (std::unique_ptr<FakeTrack>& track : fake->tracks)
+        track->isDeleted = true;
+    fake->master->isDeleted = true;
+    openProjects.erase(std::find(openProjects.begin(), openProjects.end(), fake));
+    fake = openProjects[0];
 }
 
 static void MoveLastFxToStart(FakeTrack* track)
@@ -365,6 +416,39 @@ TEST_F(ReallmTest, FxCanBeMovedWhileFxAreRestored)
     RunAction();
     EXPECT_EQ(DescribeFx(*track), "3000 1000 2000");
     EXPECT_FALSE(HasPrefix(*track));
+}
+
+TEST_F(ReallmTest, ProjectCanBeClosedWhileFxAreDisabled)
+{
+    AddTrack(true, {1000, 2000});
+    openProjects.push_back(&otherTab);
+    fake->whileMessageBoxIsOpen = CloseCurrentProject;
+    RunAction();
+    RunCycle();
+    ASSERT_EQ(fake, &otherTab);
+    EXPECT_EQ(otherTab.projectState["reallm"], "");
+    FakeTrack* track = AddTrack(true, {3000});
+    RunCycle();
+    EXPECT_EQ(DescribeFx(*track), "(3000)");
+    RunAction();
+    EXPECT_EQ(DescribeFx(*track), "3000");
+}
+
+TEST_F(ReallmTest, ProjectCanBeClosedWhileFxAreRestored)
+{
+    AddTrack(true, {1000, 2000});
+    openProjects.push_back(&otherTab);
+    RunAction();
+    RunCycle();
+    fake = &otherTab;
+    FakeTrack* otherTrack = AddTrack(true, {3000});
+    RunCycle();
+    EXPECT_EQ(DescribeFx(*otherTrack), "(3000)");
+    fake = &reaper;
+    fake->whileMessageBoxIsOpen = CloseCurrentProject;
+    RunAction();
+    EXPECT_EQ(DescribeFx(*otherTrack), "3000") << "ReaLlm skipped the tab after the closed one";
+    EXPECT_FALSE(HasPrefix(*otherTrack));
 }
 
 // A script or another copy of the project can replace the saved text at any time.

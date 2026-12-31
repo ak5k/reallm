@@ -209,12 +209,21 @@ static std::string GetFxGuid(MediaTrack* track, int fxIndex)
     return buffer;
 }
 
-// A plugin can show a message box when it is changed, and the user can delete or move any fx until
-// that call returns.
+// A plugin can show a message box when it is changed. Until that call returns, the user can delete
+// or move any fx, delete its track, and close the project.
+static bool IsOpen(ReaProject* project)
+{
+    return ValidatePtr2(nullptr, project, "ReaProject*");
+}
+
+static bool IsInProject(ReaProject* project, MediaTrack* track)
+{
+    return IsOpen(project) && ValidatePtr2(project, track, "MediaTrack*");
+}
+
 static bool IsInPlace(const Fx& fx)
 {
-    return ValidatePtr2(fx.project, fx.track, "MediaTrack*") &&
-           GetFxGuid(fx.track, fx.index) == fx.guid;
+    return IsInProject(fx.project, fx.track) && GetFxGuid(fx.track, fx.index) == fx.guid;
 }
 
 // Project state ---------------------------------------------------------------------------------
@@ -782,7 +791,7 @@ static std::string DescribeFxActions(const Project& project)
     return text;
 }
 
-// Returns false when an fx was deleted or moved meanwhile.
+// Returns false when an fx was deleted or moved, or the project closed, meanwhile.
 static bool ApplyFxActions(Project* project, bool needsUndoStep)
 {
     for (Fx& fx : project->fxs)
@@ -815,7 +824,8 @@ static bool ApplyFxActions(Project* project, bool needsUndoStep)
     }
     SetGlobalAutomationOverride(automationOverride);
     PreventUIRefresh(-1);
-    Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
+    if (IsOpen(project->handle))
+        Undo_EndBlock2(project->handle, UNDO_STEP, UNDO_STATE_FX);
     return areAllInPlace;
 }
 
@@ -881,6 +891,8 @@ static void UpdateCurrentProject()
     if (UpdateRedoWait(project))
         return;
     ApplyFxActions(&project, false);
+    if (!IsOpen(project.handle))
+        return;
     SaveFxState(&project, true);
     startedProjects.insert(project.handle);
     restoredProjects.erase(project.handle);
@@ -897,7 +909,7 @@ static bool CheckProjectState(ReaProject* handle, RestoredProject* project)
     return redoStep || isRedone;
 }
 
-// Returns false when an fx was deleted or moved meanwhile.
+// Returns false when an fx was deleted or moved, or the project closed, meanwhile.
 static bool RestoreProject(ReaProject* handle)
 {
     Project project = ReadProject(handle);
@@ -916,12 +928,17 @@ static bool RestoreProject(ReaProject* handle)
 // Needs no audio device, since the user can turn ReaLlm off while audio is stopped.
 static void RestoreAllProjects()
 {
+    // Listed first, since closing a tab moves the ones after it.
+    std::vector<ReaProject*> handles;
     for (int i = 0; ReaProject* handle = EnumProjects(i, nullptr, 0); i++)
+        handles.push_back(handle);
+    for (ReaProject* handle : handles)
     {
-        for (int attempt = 0; attempt < MAX_RESTORE_ATTEMPTS; attempt++)
+        for (int attempt = 0; attempt < MAX_RESTORE_ATTEMPTS && IsOpen(handle); attempt++)
             if (RestoreProject(handle))
                 break;
-        CheckProjectState(handle, &restoredProjects[handle]);
+        if (IsOpen(handle))
+            CheckProjectState(handle, &restoredProjects[handle]);
     }
 }
 
@@ -969,8 +986,7 @@ static void RestorePdcModesAfterUndo(const Project& project, bool isUndoOrRedo)
     bool canReadMode = reaperVersion >= VERSION_READ_PDC_MODE;
     for (const Track& track : project.tracks)
     {
-        if (!ValidatePtr2(project.handle, track.handle, "MediaTrack*") ||
-            TrackFX_GetCount(track.handle) == 0)
+        if (!IsInProject(project.handle, track.handle) || TrackFX_GetCount(track.handle) == 0)
             continue;
         std::string replacedMode = GetReplacedPdcMode(track.handle);
         if (replacedMode.empty() ||
@@ -1007,7 +1023,7 @@ static void RestoreAfterUndo()
                 mustEnable.push_back(fx.controlled && !fx.enabled && fx.activeChanges.empty());
         }
         if (std::find(mustEnable.begin(), mustEnable.end(), true) != mustEnable.end() &&
-            ValidatePtr2(handle, track.handle, "MediaTrack*"))
+            IsInProject(handle, track.handle))
             EnableFxInTrackState(track, mustEnable);
     }
     // Restoring a parameter value adds an undo step. The prefix stays as a sign of a changed value.
