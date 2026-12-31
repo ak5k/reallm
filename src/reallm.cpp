@@ -1131,11 +1131,15 @@ static int OnToggleActionState(int command)
     return isOn ? 1 : 0;
 }
 
-static bool OnAction(KbdSectionInfo* /*section*/, int command, int /*val*/, int /*valhw*/,
+static bool OnAction(KbdSectionInfo* /*section*/, int command, int val, int /*valhw*/,
                      int /*relmode*/, HWND /*hwnd*/)
 {
     if (command != commandId)
         return false;
+
+    // REAPER runs the action again with 0 when a MIDI button is released.
+    if (val == 0)
+        return true;
 
     isOn = !isOn;
     startedProjects.clear();

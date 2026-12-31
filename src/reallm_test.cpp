@@ -329,10 +329,11 @@ static void RunCycle()
     ((void (*)())registered["API_Llm_Do"])();
 }
 
-static void RunAction()
+// REAPER gives 63 for a key or a button in REAPER, and 0 when a MIDI CC button is released.
+static void RunAction(int value = 63)
 {
     typedef bool (*Hook)(KbdSectionInfo*, int, int, int, int, HWND);
-    ((Hook)registered["hookcommand2"])(nullptr, COMMAND_ID, 0, 0, 0, nullptr);
+    ((Hook)registered["hookcommand2"])(nullptr, COMMAND_ID, value, 0, 0, nullptr);
 }
 
 // The latencies of the fx that are on, and those of the others in parentheses.
@@ -365,6 +366,15 @@ TEST_F(ReallmTest, DisablesFxOverTheLimitAndRestoresThem)
     RunAction();
     EXPECT_EQ(DescribeFx(*track), "512 1 2");
     EXPECT_FALSE(HasPrefix(*track));
+}
+
+TEST_F(ReallmTest, ReleasedMidiButtonDoesNotRunTheActionAgain)
+{
+    FakeTrack* track = AddTrack(true, {BLOCK_SIZE, 1, 2});
+    RunAction(127);
+    RunCycle();
+    RunAction(0);
+    EXPECT_EQ(DescribeFx(*track), "512 (1) (2)");
 }
 
 TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreDisabled)
