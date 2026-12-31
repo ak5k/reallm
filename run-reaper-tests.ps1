@@ -49,7 +49,7 @@ function Invoke-Reaper([string] $OutputFile, [int] $TimeoutSeconds) {
     }
     Clear-MonitoringFxFailure
     $arguments = '-newinst', '-nosplash', '-cfgfile', "`"$config`"", "`"$script`""
-    $process = Start-Process $reaper -ArgumentList $arguments -WorkingDirectory $ReaperDir -PassThru
+    $process = Start-Process $reaper -ArgumentList $arguments -WorkingDirectory $ReaperDir -WindowStyle Minimized -PassThru
     try {
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         while ((Get-Date) -lt $deadline) {
