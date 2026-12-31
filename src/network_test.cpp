@@ -85,6 +85,68 @@ TEST(NetworkTest, FindPathsSkipsDeadEnds)
     EXPECT_EQ(FindPaths(&network, 0, 99), Paths{});
 }
 
+// The buses lead to the output only through the source, so every path into them is a dead end.
+TEST(NetworkTest, FindPathsEndsWhenManyBusesFeedBack)
+{
+    Network<int> network;
+    for (int bus = 1; bus <= 12; bus++)
+    {
+        network.addLink(0, bus);
+        for (int otherBus = 1; otherBus <= 12; otherBus++)
+            if (otherBus != bus)
+                network.addLink(bus, otherBus);
+        network.addLink(bus, 0);
+    }
+    network.addLink(0, 13);
+
+    EXPECT_EQ(FindPaths(&network, 0, 13), (Paths{{0, 13}}));
+}
+
+static void AddAllPaths(const std::vector<std::vector<bool>>& isLinked, int toNode,
+                        std::vector<int> path, Paths* paths)
+{
+    if (path.back() == toNode)
+    {
+        paths->push_back(path);
+        return;
+    }
+    for (int next = 0; next < (int)isLinked.size(); next++)
+    {
+        if (!isLinked[path.back()][next] || std::find(path.begin(), path.end(), next) != path.end())
+            continue;
+        std::vector<int> longerPath = path;
+        longerPath.push_back(next);
+        AddAllPaths(isLinked, toNode, longerPath, paths);
+    }
+}
+
+// Checks every network of four nodes, with loops, against a search that tries everything.
+TEST(NetworkTest, FindPathsFindsEveryPathWithLoops)
+{
+    for (unsigned int linkBits = 0; linkBits < 4096; linkBits++)
+    {
+        Network<int> network;
+        std::vector<std::vector<bool>> isLinked(4, std::vector<bool>(4, false));
+        unsigned int bit = 0;
+        for (int from = 0; from < 4; from++)
+            for (int to = 0; to < 4; to++)
+            {
+                if (from == to)
+                    continue;
+                if ((linkBits >> bit) & 1U)
+                {
+                    network.addLink(from, to);
+                    isLinked[from][to] = true;
+                }
+                bit++;
+            }
+
+        Paths expected;
+        AddAllPaths(isLinked, 3, {0}, &expected);
+        EXPECT_EQ(FindPaths(&network, 0, 3), expected) << "links " << linkBits;
+    }
+}
+
 TEST(NetworkTest, SortSkipsNodesThatLeadToNoOutput)
 {
     Network<int> network;

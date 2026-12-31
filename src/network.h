@@ -48,7 +48,7 @@ public:
     }
 
     // Appends paths between two nodes that visit no node twice, until there are maxPaths. Their
-    // number can double with every node.
+    // number can double with every node, but the time only grows with the paths that are returned.
     void findPaths(Node fromNode, Node toNode, size_t maxPaths,
                    std::vector<std::vector<Node>>* paths)
     {
@@ -57,7 +57,8 @@ public:
         collect(toNode, &reverseLinks, &leadsToNode, &unused);
 
         std::vector<Node> path;
-        visit(fromNode, toNode, leadsToNode, maxPaths, &path, paths);
+        if (leadsToNode.count(fromNode) > 0 && paths->size() < maxPaths)
+            visit(fromNode, toNode, leadsToNode, maxPaths, &path, paths);
     }
 
 private:
@@ -75,18 +76,30 @@ private:
     void visit(Node node, Node toNode, const std::unordered_set<Node>& leadsToNode, size_t maxPaths,
                std::vector<Node>* path, std::vector<std::vector<Node>>* paths)
     {
-        if (paths->size() >= maxPaths || leadsToNode.count(node) == 0)
-            return;
         path->push_back(node);
         if (node == toNode)
-        {
             paths->push_back(*path);
-        }
-        else
+
+        // Only a loop has dead ends: nodes that lead to the end only through a node in the path.
+        // After the first one, skip the others, since their number grows with the factorial.
+        std::unordered_set<Node> leadsPastPath;
+        const std::unordered_set<Node>* leading = &leadsToNode;
+        for (Node next : links[node])
         {
-            for (Node next : links[node])
-                if (std::find(path->begin(), path->end(), next) == path->end())
-                    visit(next, toNode, leadsToNode, maxPaths, path, paths);
+            if (node == toNode || paths->size() >= maxPaths)
+                break;
+            if (leading->count(next) == 0 ||
+                std::find(path->begin(), path->end(), next) != path->end())
+                continue;
+            size_t pathCount = paths->size();
+            visit(next, toNode, *leading, maxPaths, path, paths);
+            if (paths->size() == pathCount && leading == &leadsToNode)
+            {
+                std::vector<Node> unused;
+                leadsPastPath.insert(path->begin(), path->end());
+                collect(toNode, &reverseLinks, &leadsPastPath, &unused);
+                leading = &leadsPastPath;
+            }
         }
         path->pop_back();
     }
