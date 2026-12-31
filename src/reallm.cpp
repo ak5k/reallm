@@ -1,5 +1,6 @@
 #include "reallm.h"
 #include "network.h"
+#include "parameter_changes.h"
 #include "reaper_vararg.h"
 #include "reaper_version.h"
 #include <algorithm>
@@ -91,15 +92,6 @@ static double pdcFactor{1.0};
 static bool includeMonitoringFx{false};
 static bool keepPdc{false};
 static std::unordered_set<std::string> safeFxNames;
-
-class ParameterChange
-{
-public:
-    std::string fxName;
-    int parameterIndex;
-    double val1;
-    double val2;
-};
 
 static std::vector<ParameterChange> parameterChanges;
 
@@ -219,37 +211,13 @@ static void SaveText(ReaProject* project, const char* key, const std::string& te
                     std::to_string(text.size()).c_str());
 }
 
-// Format: "index:val1:val2|...".
 static std::string DescribeParameterChanges(const std::string& fxName)
 {
-    std::string text;
-    for (const ParameterChange& change : parameterChanges)
-    {
-        if (fxName.find(change.fxName) == std::string::npos)
-            continue;
-        char buffer[128];
-        snprintf(buffer, sizeof(buffer), "%d:%.17g:%.17g|", change.parameterIndex, change.val1,
-                 change.val2);
-        text += buffer;
-    }
-    return text;
-}
-
-static std::vector<ParameterChange> ParseParameterChanges(const std::string& text)
-{
     std::vector<ParameterChange> changes;
-    for (const std::string& entry : Split(text, '|'))
-    {
-        std::vector<std::string> fields = Split(entry, ':');
-        if (fields.size() != 3)
-            continue;
-        ParameterChange change = {};
-        change.parameterIndex = (int)strtol(fields[0].c_str(), nullptr, 10);
-        change.val1 = strtod(fields[1].c_str(), nullptr);
-        change.val2 = strtod(fields[2].c_str(), nullptr);
-        changes.push_back(change);
-    }
-    return changes;
+    for (const ParameterChange& change : parameterChanges)
+        if (fxName.find(change.fxName) != std::string::npos)
+            changes.push_back(change);
+    return FormatParameterChanges(changes);
 }
 
 // Plugins may round the values.
