@@ -518,6 +518,26 @@ static std::string GetChainPdcMode(MediaTrack* track)
     return mode.empty() ? CHAIN_PDC_DEFAULT : mode;
 }
 
+static void SetChainPdcMode(MediaTrack* track, const std::string& mode)
+{
+    TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", mode.c_str());
+}
+
+// Empty when ReaLlm did not replace the track's own mode.
+static std::string GetReplacedPdcMode(MediaTrack* track)
+{
+    char mode[TEXT_SIZE] = "";
+    GetSetMediaTrackInfo_String(track, TRACK_PDC_MODE, mode, false);
+    return mode;
+}
+
+static void SetReplacedPdcMode(MediaTrack* track, const std::string& mode)
+{
+    char buffer[TEXT_SIZE] = "";
+    CopyText(mode, buffer, TEXT_SIZE);
+    GetSetMediaTrackInfo_String(track, TRACK_PDC_MODE, buffer, true);
+}
+
 static void FindSettlingFx(Project* project)
 {
     static std::unordered_map<std::string, double> changeTimes; // by GUID
@@ -612,49 +632,47 @@ static void UpdateChainPdcModes(Project* project)
         if (TrackFX_GetCount(track.handle) == 0)
             continue; // the mode belongs to the fx chain
 
-        char replacedMode[TEXT_SIZE] = "";
-        GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, false);
+        std::string replacedMode = GetReplacedPdcMode(track.handle);
         auto lastMode = lastModes.find(track.handle);
-        if (!track.monitored && replacedMode[0] == '\0' && lastMode == lastModes.end())
+        if (!track.monitored && replacedMode.empty() && lastMode == lastModes.end())
             continue; // ReaLlm did not change it
 
         std::string mode = GetChainPdcMode(track.handle);
         bool isIgnored = mode == CHAIN_PDC_IGNORE;
         if (reaperVersion < VERSION_READ_PDC_MODE)
-            isIgnored = replacedMode[0] != '\0';
+            isIgnored = !replacedMode.empty();
 
         // An undo can take back the track data alone, since REAPER leaves an fx chain as it is when
         // both points of the history have the same one.
-        if (isIgnored && replacedMode[0] == '\0' && lastMode != lastModes.end())
+        if (isIgnored && replacedMode.empty() && lastMode != lastModes.end())
         {
-            snprintf(replacedMode, sizeof(replacedMode), "%s", lastMode->second.c_str());
-            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+            replacedMode = lastMode->second;
+            SetReplacedPdcMode(track.handle, replacedMode);
         }
 
         // ReaLlm 0.8 left tracks in this mode without saving the one they had.
-        if (track.monitored && isIgnored && replacedMode[0] == '\0' && project->hasOldState)
+        if (track.monitored && isIgnored && replacedMode.empty() && project->hasOldState)
         {
-            snprintf(replacedMode, sizeof(replacedMode), CHAIN_PDC_DEFAULT);
-            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+            replacedMode = CHAIN_PDC_DEFAULT;
+            SetReplacedPdcMode(track.handle, replacedMode);
         }
 
         if (track.monitored && !KeepsPdc())
         {
             if (!isIgnored)
             {
-                TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", CHAIN_PDC_IGNORE);
-                snprintf(replacedMode, sizeof(replacedMode), "%s", mode.c_str());
-                GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+                SetChainPdcMode(track.handle, CHAIN_PDC_IGNORE);
+                replacedMode = mode;
+                SetReplacedPdcMode(track.handle, replacedMode);
             }
-            if (replacedMode[0] != '\0')
+            if (!replacedMode.empty())
                 modes[track.handle] = replacedMode;
         }
-        else if (replacedMode[0] != '\0')
+        else if (!replacedMode.empty())
         {
             if (isIgnored)
-                TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", replacedMode);
-            replacedMode[0] = '\0';
-            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+                SetChainPdcMode(track.handle, replacedMode);
+            SetReplacedPdcMode(track.handle, "");
             pdcRestoreCounts[project->handle] = GetProjectStateChangeCount(project->handle);
         }
     }
@@ -954,18 +972,14 @@ static void RestorePdcModesAfterUndo(const Project& project, bool isUndoOrRedo)
         if (!ValidatePtr2(project.handle, track.handle, "MediaTrack*") ||
             TrackFX_GetCount(track.handle) == 0)
             continue;
-        char replacedMode[TEXT_SIZE] = "";
-        GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, false);
-        if (replacedMode[0] == '\0' ||
+        std::string replacedMode = GetReplacedPdcMode(track.handle);
+        if (replacedMode.empty() ||
             (canReadMode && GetChainPdcMode(track.handle) != CHAIN_PDC_IGNORE))
             continue;
         if (isUndoOrRedo)
-            TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", replacedMode);
+            SetChainPdcMode(track.handle, replacedMode);
         if (!isUndoOrRedo || !canReadMode)
-        {
-            replacedMode[0] = '\0'; // from now on, the mode is the user's choice
-            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
-        }
+            SetReplacedPdcMode(track.handle, ""); // from now on, the mode is the user's choice
     }
 }
 
