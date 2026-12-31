@@ -114,7 +114,6 @@ public:
     int index{0};
     std::string guid;
     std::string name;
-    int latency{0};
     bool enabled{false};
     bool safeByName{false};
     bool overLimit{false};
@@ -414,7 +413,6 @@ static void ReadFx(MediaTrack* track, int index, Project* project)
     TrackFX_GetFXName(track, index, buffer, TEXT_SIZE);
     fx.name = buffer;
 
-    fx.latency = (int)strtol(GetFxConfig(track, index, "pdc").c_str(), nullptr, 10);
     fx.enabled = TrackFX_GetEnabled(track, index);
     std::string name = RemovePrefixFromName(fx.name);
     for (const std::string& safeName : safeFxNames)
@@ -548,9 +546,10 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
             continue;
         }
 
-        int newChainLatency = chainLatency + fx.latency;
+        int fxLatency = (int)strtol(GetFxConfig(fx.track, fx.index, "pdc").c_str(), nullptr, 10);
+        int newChainLatency = chainLatency + fxLatency;
         if (mode == CHAIN_PDC_CLASSIC)
-            newChainLatency = chainLatency + RoundUpToBlock(fx.latency, blockSize);
+            newChainLatency = chainLatency + RoundUpToBlock(fxLatency, blockSize);
         int addedLatency = newChainLatency;
         if (mode != CHAIN_PDC_IGNORE)
             addedLatency = RoundUpToBlock(newChainLatency, blockSize);
@@ -559,7 +558,7 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
         // report none while bypassed. Keep those disabled for as long as they are monitored.
         bool isDisabledAgain = fx.safe && !fx.enabled;
         bool isSafe = fx.safeByName || (fx.safe && !isDisabledAgain);
-        if (fx.controlled && !isSafe && (!fx.activeChanges.empty() || fx.latency == 0))
+        if (fx.controlled && !isSafe && (!fx.activeChanges.empty() || fxLatency == 0))
         {
             fx.overLimit = true;
             fx.safe = false;
@@ -569,7 +568,7 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
             continue;
         }
 
-        if (fx.latency > 0 && !isSafe && track->inputLatency + addedLatency > limit)
+        if (fxLatency > 0 && !isSafe && track->inputLatency + addedLatency > limit)
         {
             fx.overLimit = true;
             fx.safe = false;
@@ -603,6 +602,10 @@ static void UpdateChainPdcModes(Project* project)
 
         char replacedMode[TEXT_SIZE] = "";
         GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, false);
+        auto lastMode = lastModes.find(track.handle);
+        if (!track.monitored && replacedMode[0] == '\0' && lastMode == lastModes.end())
+            continue; // ReaLlm did not change it
+
         std::string mode = GetChainPdcMode(track.handle);
         bool isIgnored = mode == CHAIN_PDC_IGNORE;
         if (reaperVersion < VERSION_READ_PDC_MODE)
@@ -610,7 +613,6 @@ static void UpdateChainPdcModes(Project* project)
 
         // An undo can take back the track data alone, since REAPER leaves an fx chain as it is when
         // both points of the history have the same one.
-        auto lastMode = lastModes.find(track.handle);
         if (isIgnored && replacedMode[0] == '\0' && lastMode != lastModes.end())
         {
             snprintf(replacedMode, sizeof(replacedMode), "%s", lastMode->second.c_str());

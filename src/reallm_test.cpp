@@ -366,3 +366,17 @@ TEST_F(ReallmTest, FxCanBeMovedWhileFxAreRestored)
     EXPECT_EQ(DescribeFx(*track), "3000 1000 2000");
     EXPECT_FALSE(HasPrefix(*track));
 }
+
+// Each of these reads takes time in every cycle, and most tracks of a project are not monitored.
+TEST_F(ReallmTest, ReadsNoFxSettingsOfUnmonitoredTracks)
+{
+    for (int i = 0; i < 100; i++)
+        AddTrack(false, {1000, 2000, 3000});
+    AddTrack(true, {});
+    RunAction();
+    RunCycle();
+    fake->configReadCount = 0;
+    RunCycle();
+    EXPECT_EQ(fake->configReadCount, 0);
+    RunAction();
+}
