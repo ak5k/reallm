@@ -77,6 +77,11 @@ public:
 // The handles are only compared as well.
 static std::unordered_map<ReaProject*, RestoredProject> restoredProjects;
 
+// The PDC modes that ReaLlm replaced on tracks and has not given back. The handles are only
+// compared as well.
+static std::unordered_map<ReaProject*, std::unordered_map<MediaTrack*, std::string>>
+    replacedPdcModes;
+
 // State change counts of projects when a track last got its own PDC mode back.
 static std::unordered_map<ReaProject*, int> pdcRestoreCounts;
 
@@ -580,6 +585,9 @@ static void UpdateChainPdcModes(Project* project)
     if (reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
         return;
 
+    std::unordered_map<MediaTrack*, std::string> lastModes;
+    std::unordered_map<MediaTrack*, std::string>& modes = replacedPdcModes[project->handle];
+    lastModes.swap(modes);
     for (const Track& track : project->tracks)
     {
         if (TrackFX_GetCount(track.handle) == 0)
@@ -592,6 +600,15 @@ static void UpdateChainPdcModes(Project* project)
         if (reaperVersion < VERSION_READ_PDC_MODE)
             isIgnored = replacedMode[0] != '\0';
 
+        // An undo can take back the track data alone, since REAPER leaves an fx chain as it is when
+        // both points of the history have the same one.
+        auto lastMode = lastModes.find(track.handle);
+        if (isIgnored && replacedMode[0] == '\0' && lastMode != lastModes.end())
+        {
+            snprintf(replacedMode, sizeof(replacedMode), "%s", lastMode->second.c_str());
+            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+        }
+
         // ReaLlm 0.8 left tracks in this mode without saving the one they had.
         if (track.monitored && isIgnored && replacedMode[0] == '\0' && project->hasOldState)
         {
@@ -601,11 +618,14 @@ static void UpdateChainPdcModes(Project* project)
 
         if (track.monitored && !KeepsPdc())
         {
-            if (isIgnored)
-                continue;
-            TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", CHAIN_PDC_IGNORE);
-            snprintf(replacedMode, sizeof(replacedMode), "%s", mode.c_str());
-            GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+            if (!isIgnored)
+            {
+                TrackFX_SetNamedConfigParm(track.handle, 0, "chain_pdc_mode", CHAIN_PDC_IGNORE);
+                snprintf(replacedMode, sizeof(replacedMode), "%s", mode.c_str());
+                GetSetMediaTrackInfo_String(track.handle, TRACK_PDC_MODE, replacedMode, true);
+            }
+            if (replacedMode[0] != '\0')
+                modes[track.handle] = replacedMode;
         }
         else if (replacedMode[0] != '\0')
         {
@@ -946,6 +966,7 @@ static void OnLoadProjectState(bool isUndo, project_config_extension_t* /*extens
     startedProjects.erase(GetCurrentProjectInLoadSave());
     restoredProjects.erase(GetCurrentProjectInLoadSave());
     pdcRestoreCounts.erase(GetCurrentProjectInLoadSave());
+    replacedPdcModes.erase(GetCurrentProjectInLoadSave());
 }
 
 // REAPER requires the next two.

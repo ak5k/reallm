@@ -1174,6 +1174,25 @@ local function walkHistory(oldestStep, check)
   equal(reaper.Undo_CanRedo2(0), nil, "redo after the last step")
 end
 
+-- Walks the whole history and compares each point with what the user's step there left behind. A step
+-- of ReaLlm belongs to the user's step before it, so check from the oldest step on.
+local function assertHistoryStates(expected, actual)
+  local states = {}
+  walkHistory("start 1", function(what)
+    states[#states + 1] = { what = what, step = reaper.Undo_CanUndo2(0), state = actual() }
+  end)
+  assert(#states > 20, "history is too short")
+  local function check(first, last, direction)
+    local step
+    for i = first, last, direction do
+      if expected[states[i].step] then step = states[i].step end
+      if step then equal(states[i].state, expected[step], "at " .. step .. ", " .. states[i].what) end
+    end
+  end
+  check(#states // 2 + 1, #states, 1)
+  check(#states // 2, 1, -1)
+end
+
 function tests.undo_of_toggle_off_keeps_fx_enabled()
   armWithUndo()
   turnOff()
@@ -1321,22 +1340,7 @@ function tests.random_history_shows_only_the_users_choices_while_off()
   if isOn() then turnOff() end
   sleep(0.35)
   equal(actual(), describe(), "before the walk")
-  -- A step of ReaLlm belongs to the user's step before it, so check it from the end backwards.
-  local states = {}
-  walkHistory("start 1", function(what)
-    states[#states + 1] = { what = what, step = reaper.Undo_CanUndo2(0), state = actual() }
-  end)
-  local last
-  for i = #states // 2 + 1, #states do
-    if expected[states[i].step] then last = states[i].step end
-    if last then equal(states[i].state, expected[last], "at " .. last .. ", " .. states[i].what) end
-  end
-  last = nil
-  for i = #states // 2, 1, -1 do
-    if expected[states[i].step] then last = states[i].step end
-    if last then equal(states[i].state, expected[last], "at " .. last .. ", " .. states[i].what) end
-  end
-  assert(#states > 20, "history is too short")
+  assertHistoryStates(expected, actual)
 end
 
 function tests.undo_while_off_keeps_the_users_pdc_mode()
@@ -1481,6 +1485,111 @@ function tests.a_script_can_run_cycles_after_toggle_off()
   settle()
   editVolume(track, 0.5)
   equal(fxStates(track), "10", "states after an edit")
+end
+
+-- Undo and PDC modes while ReaLlm is on --------------------------------------
+
+local function editPdcMode(track, mode)
+  userEdit("mode " .. mode, function()
+    reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", mode)
+  end)
+  settle()
+end
+
+function tests.undo_of_arming_restores_the_chain_pdc_mode()
+  userEdit("add track", function() addReaFirs(addTrack(), 1) end)
+  local track = reaper.GetTrack(0, 0)
+  editPdcMode(track, "0")
+  limitToOneReaFir()
+  turnOn()
+  userEdit("arm", function() monitor(track) end)
+  settle()
+  equal(chainPdcMode(track), "2", "mode while armed")
+  reaper.Undo_DoUndo2(0)
+  settle()
+  equal(chainPdcMode(track), "0", "mode after undo")
+  reaper.Undo_DoRedo2(0)
+  settle()
+  equal(chainPdcMode(track), "2", "mode after redo")
+  turnOff()
+  equal(chainPdcMode(track), "0", "mode after toggle off")
+end
+
+function tests.toggle_off_right_after_an_undo_restores_the_chain_pdc_mode()
+  armWithUndo()
+  reaper.Undo_DoUndo2(0)
+  settle()
+  reaper.Undo_DoUndo2(0)
+  turnOff()
+  equal(userState(reaper.GetTrack(0, 0)), "11 1 ,", "after toggle off")
+end
+
+function tests.undo_keeps_the_users_ignore_pdc_mode()
+  userEdit("add track", function() addReaFirs(addTrack(), 1) end)
+  local track = reaper.GetTrack(0, 0)
+  limitToOneReaFir()
+  turnOn()
+  settle()
+  editPdcMode(track, "2")
+  editPdcMode(track, "0")
+  userEdit("arm", function() monitor(track) end)
+  settle()
+  local modes = {}
+  walkHistory("add track", function() modes[#modes + 1] = chainPdcMode(track) end)
+  equal(table.concat(modes, " "), "0 2 1 2 0 2", "modes of the walk")
+end
+
+-- Like the random history while ReaLlm is off, but ReaLlm stays on. Every point must have the
+-- user's PDC modes, except on monitored tracks.
+function tests.random_history_keeps_the_users_pdc_modes_while_on()
+  math.randomseed(tonumber(os.getenv("REALLM_TEST_SEED")) or 1)
+  local bus = addTrack("bus")
+  local tracks = { bus, addTrackInto(bus, "a"), addTrackInto(bus, "b") }
+  local intended, armed = { "1", "1", "1" }, { false, false, false }
+  for _, track in ipairs(tracks) do addReaFirs(track, 2) end
+  local function isMonitored(i) return armed[i] or (i == 1 and (armed[2] or armed[3])) end
+  local function describe()
+    local modes = {}
+    for i = 1, #tracks do modes[i] = isMonitored(i) and "2" or intended[i] end
+    return table.concat(modes, " ")
+  end
+  local function actual()
+    local modes = {}
+    for i = 1, #tracks do modes[i] = chainPdcMode(reaper.GetTrack(0, i - 1)) end
+    return table.concat(modes, " ")
+  end
+  local expected = {}
+  local function edit(name, change)
+    name = name .. " " .. #expected + 1
+    userEdit(name, change)
+    expected[#expected + 1] = name
+    expected[name] = describe()
+    sleep(0.35)
+  end
+  limitToOneReaFir()
+  edit("start", function() reaper.SetMediaTrackInfo_Value(bus, "D_VOL", 0.5) end)
+  turnOn()
+  for _ = 1, 12 do
+    local i, choice = math.random(#tracks), math.random(4)
+    local track = tracks[i]
+    if choice <= 2 and i > 1 then
+      armed[i] = not armed[i]
+      edit(armed[i] and "arm" or "disarm", function()
+        if armed[i] then monitor(track) else unmonitor(track) end
+      end)
+    elseif choice == 3 and not isMonitored(i) then
+      intended[i] = tostring((intended[i] + math.random(2)) % 3)
+      edit("mode", function()
+        reaper.TrackFX_SetNamedConfigParm(track, 0, "chain_pdc_mode", intended[i])
+      end)
+    else
+      edit("volume", function() reaper.SetMediaTrackInfo_Value(track, "D_VOL", math.random()) end)
+    end
+  end
+  equal(actual(), describe(), "before the walk")
+  assertHistoryStates(expected, actual)
+  turnOff()
+  equal(actual(), table.concat(intended, " "), "after toggle off")
 end
 
 -- Parameter changes ----------------------------------------------------------
