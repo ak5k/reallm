@@ -1,15 +1,36 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "reallm.h"
 #include "reaper_version.h"
 
+// The build generates this list of the REAPER API functions that the sources use.
+#include "reaper_api_wants.h"
+#define REAPERAPI_MINIMAL
 #define REAPERAPI_IMPLEMENT
 
 #include <WDL/wdltypes.h>
 #include <reaper_plugin_functions.h>
 
-#define REQUIRED_API(name) {(void**)&(name), #name, true}
-#define OPTIONAL_API(name) {(void**)&(name), #name, false}
+// The sources check for these before they call them.
+static bool IsOptional(const char* name)
+{
+    return !strcmp(name, "ShowConsoleMsg") || !strcmp(name, "GetAudioDeviceInfo") ||
+           !strcmp(name, "GetSetMediaTrackInfo_String");
+}
+
+// Globals, since REAPERAPI_LoadAPI passes only a name to its callback and returns only the number
+// of failures.
+static void* (*getReaperFunction)(const char*) = nullptr;
+static const char* missingFunction = nullptr;
+
+static void* ImportFunction(const char* name)
+{
+    void* function = getReaperFunction(name);
+    if (!function && !missingFunction && !IsOptional(name))
+        missingFunction = name;
+    return function;
+}
 
 static void ShowLoadFailure(const char* reason, const char* detail)
 {
@@ -25,68 +46,13 @@ static bool LoadApi(void* (*getFunc)(const char*))
     if (!getFunc)
         return false;
 
-    struct ApiFunc
+    getReaperFunction = getFunc;
+    missingFunction = nullptr;
+    REAPERAPI_LoadAPI(ImportFunction);
+    if (missingFunction)
     {
-        void** ptr;
-        const char* name;
-        bool required;
-    };
-
-    const ApiFunc funcs[]{
-        OPTIONAL_API(ShowConsoleMsg), // first, since it reports the others
-        REQUIRED_API(Audio_IsRunning),
-        REQUIRED_API(GetAppVersion),
-        OPTIONAL_API(GetAudioDeviceInfo),
-        REQUIRED_API(GetInputOutputLatency),
-        REQUIRED_API(GetGlobalAutomationOverride),
-        REQUIRED_API(GetMasterTrack),
-        REQUIRED_API(GetMediaTrackInfo_Value),
-        REQUIRED_API(CountTracks),
-        REQUIRED_API(EnumProjects),
-        REQUIRED_API(FreeHeapPtr),
-        REQUIRED_API(GetCurrentProjectInLoadSave),
-        REQUIRED_API(GetProjExtState),
-        REQUIRED_API(GetProjectStateChangeCount),
-        REQUIRED_API(GetSetMediaTrackInfo),
-        OPTIONAL_API(GetSetMediaTrackInfo_String),
-        REQUIRED_API(GetSetObjectState2),
-        REQUIRED_API(GetTrack),
-        REQUIRED_API(GetTrackAutomationMode),
-        REQUIRED_API(GetTrackNumSends),
-        REQUIRED_API(GetTrackSendInfo_Value),
-        REQUIRED_API(PreventUIRefresh),
-        REQUIRED_API(SetGlobalAutomationOverride),
-        REQUIRED_API(SetProjExtState),
-        REQUIRED_API(SetTrackStateChunk),
-        REQUIRED_API(TrackFX_GetCount),
-        REQUIRED_API(TrackFX_GetEnabled),
-        REQUIRED_API(TrackFX_GetFXGUID),
-        REQUIRED_API(TrackFX_GetFXName),
-        REQUIRED_API(TrackFX_GetNamedConfigParm),
-        REQUIRED_API(TrackFX_GetParamNormalized),
-        REQUIRED_API(TrackFX_GetRecCount),
-        REQUIRED_API(TrackFX_SetEnabled),
-        REQUIRED_API(TrackFX_SetNamedConfigParm),
-        REQUIRED_API(TrackFX_SetParamNormalized),
-        REQUIRED_API(Undo_BeginBlock2),
-        REQUIRED_API(Undo_CanRedo2),
-        REQUIRED_API(Undo_CanUndo2),
-        REQUIRED_API(Undo_EndBlock2),
-        REQUIRED_API(ValidatePtr2),
-        REQUIRED_API(guidToString),
-        REQUIRED_API(plugin_register),
-        REQUIRED_API(time_precise),
-    };
-
-    for (const ApiFunc& func : funcs)
-    {
-        *func.ptr = getFunc(func.name);
-
-        if (func.required && !*func.ptr)
-        {
-            ShowLoadFailure("this REAPER version is too old, since it has no ", func.name);
-            return false;
-        }
+        ShowLoadFailure("this REAPER version is too old, since it has no ", missingFunction);
+        return false;
     }
 
     return true;

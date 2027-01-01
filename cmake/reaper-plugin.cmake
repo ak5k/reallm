@@ -48,6 +48,33 @@ if(NOT TARGET reaper-sdk)
 endif()
 target_link_libraries(reaper-sdk INTERFACE WDL::WDL)
 
+# main.cpp imports the REAPER API functions that the sources use.
+file(
+    GLOB_RECURSE _reaper_api_users
+    CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_SOURCE_DIR}/src/*.h"
+)
+list(FILTER _reaper_api_users EXCLUDE REGEX "_test\\.cpp$")
+set(_reaper_sdk_header "${_reaper_sdk_source_dir}/sdk/reaper_plugin_functions.h")
+set(_reaper_api_wants "${CMAKE_BINARY_DIR}/generated/reaper_api_wants.h")
+add_custom_command(
+    OUTPUT
+        "${_reaper_api_wants}"
+    COMMAND
+        ${CMAKE_COMMAND} "-DSDK_HEADER=${_reaper_sdk_header}" "-DSOURCES=${_reaper_api_users}"
+        "-DOUTPUT=${_reaper_api_wants}" -P "${CMAKE_SOURCE_DIR}/cmake/reaper-api-wants.cmake"
+    DEPENDS
+        ${_reaper_api_users}
+        "${_reaper_sdk_header}"
+        "${CMAKE_SOURCE_DIR}/cmake/reaper-api-wants.cmake"
+    COMMENT "Finding the REAPER API functions in use..."
+    VERBATIM
+)
+# In the library, so that the header exists before the plug-in compiles main.cpp.
+target_sources(${PROJECT_NAME}_lib PRIVATE "${_reaper_api_wants}")
+target_include_directories(${PROJECT_NAME}_lib PUBLIC "${CMAKE_BINARY_DIR}/generated")
+
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     if(WIN32)
         set(USER_CONFIG_DIR "$ENV{APPDATA}")
