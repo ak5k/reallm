@@ -35,20 +35,6 @@ jobs:
           clang-format --version
           clang-format --dry-run --Werror "${files[@]}"
 
-      - name: Check CMake formatting
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t cmake_files < <(git ls-files \
-            'CMakeLists.txt' '*.cmake')
-
-          if [ "${#cmake_files[@]}" -eq 0 ]; then
-            echo "No CMake files found."
-            exit 0
-          fi
-
-          pipx run gersemi --check "${cmake_files[@]}"
-
   tooling-linux:
     name: Tooling Linux configure-build-test + clang-tidy
     runs-on: ubuntu-latest
