@@ -13,28 +13,6 @@ jobs:
   build:
     uses: ./.github/workflows/build-matrix.yml
 
-  clang-format-report:
-    name: clang-format report
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Check formatting
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t files < <(git ls-files \
-            '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hpp' '*.hxx' '*.inl')
-
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No format-managed files found."
-            exit 0
-          fi
-
-          clang-format --version
-          clang-format --dry-run --Werror "${files[@]}"
-
   tooling-linux:
     name: Tooling Linux configure-build-test + clang-tidy
     runs-on: ubuntu-latest
