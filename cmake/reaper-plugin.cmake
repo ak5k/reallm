@@ -1,21 +1,14 @@
 include_guard(GLOBAL)
 include(FetchContent)
 
-FetchContent_Declare(
+FetchContent_Declare(WDL GIT_REPOSITORY https://github.com/justinfrankel/WDL GIT_TAG "origin/main" SYSTEM)
+
+FetchContent_Declare(reaper_sdk GIT_REPOSITORY https://github.com/justinfrankel/reaper-sdk GIT_TAG "origin/main" SYSTEM)
+
+FetchContent_MakeAvailable(
     WDL
-    GIT_REPOSITORY https://github.com/justinfrankel/WDL
-    GIT_TAG "origin/main"
-    SYSTEM
-)
-
-FetchContent_Declare(
     reaper_sdk
-    GIT_REPOSITORY https://github.com/justinfrankel/reaper-sdk
-    GIT_TAG "origin/main"
-    SYSTEM
 )
-
-FetchContent_MakeAvailable(WDL reaper_sdk)
 
 FetchContent_GetProperties(WDL SOURCE_DIR _wdl_source_dir)
 FetchContent_GetProperties(reaper_sdk SOURCE_DIR _reaper_sdk_source_dir)
@@ -24,20 +17,14 @@ if(NOT _wdl_source_dir OR NOT EXISTS "${_wdl_source_dir}/WDL")
     message(FATAL_ERROR "WDL source directory was not fetched correctly.")
 endif()
 if(NOT _reaper_sdk_source_dir OR NOT EXISTS "${_reaper_sdk_source_dir}/sdk")
-    message(
-        FATAL_ERROR
-        "reaper-sdk source directory was not fetched correctly."
-    )
+    message(FATAL_ERROR "reaper-sdk source directory was not fetched correctly.")
 endif()
 
 # Both follow a branch, so the log has to tell what a build contains.
-foreach(
-    _dependency_dir
-    IN
-    ITEMS "${_wdl_source_dir}" "${_reaper_sdk_source_dir}"
-)
+foreach(_dependency_dir IN ITEMS "${_wdl_source_dir}" "${_reaper_sdk_source_dir}")
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} log -1 --format=%H
+        COMMAND
+            ${GIT_EXECUTABLE} log -1 --format=%H
         WORKING_DIRECTORY "${_dependency_dir}"
         OUTPUT_VARIABLE _dependency_commit
         OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -52,17 +39,12 @@ find_package(WDL REQUIRED)
 # Ensure the REAPER SDK sees the WDL tree in the expected location.
 execute_process(
     COMMAND
-        ${CMAKE_COMMAND} -E create_symlink "${_wdl_source_dir}/WDL"
-        "${_reaper_sdk_source_dir}/WDL"
+        ${CMAKE_COMMAND} -E create_symlink "${_wdl_source_dir}/WDL" "${_reaper_sdk_source_dir}/WDL"
 )
 
 if(NOT TARGET reaper-sdk)
     add_library(reaper-sdk IMPORTED INTERFACE)
-    target_include_directories(
-        reaper-sdk
-        SYSTEM
-        INTERFACE "${_reaper_sdk_source_dir}/sdk"
-    )
+    target_include_directories(reaper-sdk SYSTEM INTERFACE "${_reaper_sdk_source_dir}/sdk")
 endif()
 target_link_libraries(reaper-sdk INTERFACE WDL::WDL)
 
@@ -84,10 +66,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 if(NOT TARGET ${PROJECT_NAME})
-    message(
-        FATAL_ERROR
-        "Include cmake/reaper-plugin.cmake after add_library(${PROJECT_NAME} ...)."
-    )
+    message(FATAL_ERROR "Include cmake/reaper-plugin.cmake after add_library(${PROJECT_NAME} ...).")
 endif()
 
 if(CMAKE_OSX_ARCHITECTURES)
@@ -102,32 +81,39 @@ string(TOLOWER "${ARCH_NAME}" ARCH_NAME)
 # An empty prefix disables the default "lib" prefix.
 set_target_properties(
     ${PROJECT_NAME}
-    PROPERTIES PREFIX "" OUTPUT_NAME "reaper_${PROJECT_NAME}-${ARCH_NAME}"
+    PROPERTIES
+        PREFIX
+            ""
+        OUTPUT_NAME
+            "reaper_${PROJECT_NAME}-${ARCH_NAME}"
 )
 set_target_properties(
     ${PROJECT_NAME}_lib
-    PROPERTIES POSITION_INDEPENDENT_CODE ON
+    PROPERTIES
+        POSITION_INDEPENDENT_CODE
+            ON
 )
 set_target_properties(
     ${PROJECT_NAME}_lib
     ${PROJECT_NAME}
-    PROPERTIES CXX_VISIBILITY_PRESET hidden
+    PROPERTIES
+        CXX_VISIBILITY_PRESET
+            hidden
 )
 
 set(REAPER_USER_PLUGINS "UserPlugins")
 # RUNTIME is the Windows .dll, LIBRARY the Linux .so or macOS .dylib.
 install(
-    TARGETS ${PROJECT_NAME}
-    RUNTIME DESTINATION "${REAPER_USER_PLUGINS}"
-    LIBRARY DESTINATION "${REAPER_USER_PLUGINS}"
+    TARGETS
+        ${PROJECT_NAME}
+    RUNTIME
+        DESTINATION "${REAPER_USER_PLUGINS}"
+    LIBRARY
+        DESTINATION "${REAPER_USER_PLUGINS}"
 )
 
 if(WIN32)
-    install(
-        FILES $<TARGET_PDB_FILE:${PROJECT_NAME}>
-        DESTINATION "${REAPER_USER_PLUGINS}"
-        OPTIONAL
-    )
+    install(FILES $<TARGET_PDB_FILE:${PROJECT_NAME}> DESTINATION "${REAPER_USER_PLUGINS}" OPTIONAL)
 endif()
 
 target_compile_definitions(
@@ -141,13 +127,21 @@ target_compile_definitions(
 )
 
 if(WIN32)
-    target_compile_definitions(${PROJECT_NAME}_lib PUBLIC NOMINMAX UNICODE)
+    target_compile_definitions(
+        ${PROJECT_NAME}_lib
+        PUBLIC
+            NOMINMAX
+            UNICODE
+    )
 endif()
 
 if(NOT MSVC)
     target_compile_options(
         ${PROJECT_NAME}_lib
-        PUBLIC -fsigned-char -fstack-protector-strong -fdiagnostics-color
+        PUBLIC
+            -fsigned-char
+            -fstack-protector-strong
+            -fdiagnostics-color
     )
 endif()
 

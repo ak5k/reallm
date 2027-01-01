@@ -10,19 +10,15 @@ function(_resolve_clang_tidy out_var)
         find_program(_brew_executable NAMES brew)
         if(_brew_executable)
             execute_process(
-                COMMAND "${_brew_executable}" --prefix llvm
+                COMMAND
+                    "${_brew_executable}" --prefix llvm
                 OUTPUT_VARIABLE _brew_llvm_prefix
                 OUTPUT_STRIP_TRAILING_WHITESPACE
                 ERROR_QUIET
                 RESULT_VARIABLE _brew_result
             )
-            if(
-                _brew_result EQUAL 0
-                AND EXISTS "${_brew_llvm_prefix}/bin/clang-tidy"
-            )
-                set(_clang_tidy_executable
-                    "${_brew_llvm_prefix}/bin/clang-tidy"
-                )
+            if(_brew_result EQUAL 0 AND EXISTS "${_brew_llvm_prefix}/bin/clang-tidy")
+                set(_clang_tidy_executable "${_brew_llvm_prefix}/bin/clang-tidy")
             endif()
         endif()
 
@@ -33,8 +29,11 @@ function(_resolve_clang_tidy out_var)
         if(NOT _clang_tidy_executable)
             find_program(
                 _clang_tidy_executable
-                NAMES clang-tidy
-                HINTS /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin
+                NAMES
+                    clang-tidy
+                HINTS
+                    /opt/homebrew/opt/llvm/bin
+                    /usr/local/opt/llvm/bin
             )
         endif()
     endif()
@@ -62,17 +61,16 @@ function(enable_clang_tidy_for_targets)
     if(WIN32)
         # MSVC release flags (for example /GL) are not understood by clang-tidy's
         # compile simulation and can be reported as unused command-line arguments.
-        string(
-            APPEND _clang_tidy_command
-            ";--extra-arg=-Wno-unused-command-line-argument"
-        )
+        string(APPEND _clang_tidy_command ";--extra-arg=-Wno-unused-command-line-argument")
     endif()
 
     foreach(target_name IN LISTS ARGN)
         if(TARGET ${target_name})
             set_target_properties(
                 ${target_name}
-                PROPERTIES CXX_CLANG_TIDY "${_clang_tidy_command}"
+                PROPERTIES
+                    CXX_CLANG_TIDY
+                        "${_clang_tidy_command}"
             )
         endif()
     endforeach()

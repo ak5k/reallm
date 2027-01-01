@@ -8,18 +8,18 @@ if(DEFINED WDL_ROOT_DIR)
 endif()
 list(APPEND _WDL_SEARCH_PATHS "${CMAKE_SOURCE_DIR}/lib/WDL")
 
-find_path(
-    WDL_INCLUDE_DIR
-    NAMES WDL/wdltypes.h
-    PATHS ${_WDL_SEARCH_PATHS}
-    NO_DEFAULT_PATH
-)
+find_path(WDL_INCLUDE_DIR NAMES WDL/wdltypes.h PATHS ${_WDL_SEARCH_PATHS} NO_DEFAULT_PATH)
 mark_as_advanced(WDL_INCLUDE_DIR)
 
 set(WDL_DIR "${WDL_INCLUDE_DIR}/WDL")
 
 include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(WDL REQUIRED_VARS WDL_DIR WDL_INCLUDE_DIR)
+find_package_handle_standard_args(
+    WDL
+    REQUIRED_VARS
+        WDL_DIR
+        WDL_INCLUDE_DIR
+)
 
 add_library(wdl INTERFACE)
 
