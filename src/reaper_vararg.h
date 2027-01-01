@@ -27,7 +27,9 @@ struct ReaScriptAPI<R (*)(Args...)>
     static auto applyVarArg(R (*function)(Args...), void** argv, const int argc) -> const void*
     {
         if (static_cast<size_t>(argc) < sizeof...(Args))
+        {
             return nullptr;
+        }
 
         const auto& args{makeTuple(argv, std::index_sequence_for<Args...>{})};
 
@@ -60,9 +62,10 @@ private:
     static auto makeTuple(void** argv, std::index_sequence<I...> /*unused*/)
     {
         // C++17 is amazing
-        return std::make_tuple(std::is_floating_point_v<NthType<I>>
-                                   ? *reinterpret_cast<NthType<I>*>(argv[I])
-                                   : (NthType<I>)reinterpret_cast<uintptr_t>(argv[I])...);
+        return std::make_tuple(
+            std::is_floating_point_v<NthType<I>> ? *reinterpret_cast<NthType<I>*>(argv[I])
+                                                 : (NthType<I>)reinterpret_cast<uintptr_t>(argv[I])...
+        );
     }
 };
 
@@ -71,4 +74,5 @@ auto InvokeReaScriptAPI(void** argv, int argc) -> const void*
 {
     return ReaScriptAPI<decltype(function)>::applyVarArg(function, argv, argc);
 }
+
 // NOLINTEND

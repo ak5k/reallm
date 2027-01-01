@@ -89,14 +89,18 @@ static FakeReaper* GetFakeProject(ReaProject* handle)
 static ReaProject* FakeEnumProjects(int index, char* /*path*/, int /*pathSize*/)
 {
     if (index < 0)
+    {
         return (ReaProject*)fake;
+    }
     return index < (int)openProjects.size() ? (ReaProject*)openProjects[index] : nullptr;
 }
 
 static bool FakeValidatePointer(ReaProject* project, void* pointer, const char* type)
 {
     if (strcmp(type, "ReaProject*") == 0)
+    {
         return IsFakeProjectOpen(pointer);
+    }
     GetFakeProject(project);
     EXPECT_STREQ(type, "MediaTrack*");
     return !((FakeTrack*)pointer)->isDeleted;
@@ -106,13 +110,21 @@ static void* FakeGetSetTrackInfo(MediaTrack* handle, const char* name, void* /*n
 {
     FakeTrack* track = GetFakeTrack(handle);
     if (strcmp(name, "I_RECARM") == 0)
+    {
         return &track->isArmed;
+    }
     if (strcmp(name, "I_RECMON") == 0)
+    {
         return &track->isMonitored;
+    }
     if (strcmp(name, "I_FXEN") == 0)
+    {
         return &track->isFxChainOn;
+    }
     if (strcmp(name, "B_MAINSEND") == 0)
+    {
         return &track->isSentToMaster;
+    }
     return nullptr;
 }
 
@@ -120,20 +132,22 @@ static bool FakeGetSetTrackText(MediaTrack* handle, const char* /*name*/, char* 
 {
     FakeTrack* track = GetFakeTrack(handle);
     if (isSet)
+    {
         track->savedPdcMode = text;
+    }
     else
+    {
         snprintf(text, 8, "%s", track->savedPdcMode.c_str());
+    }
     return true;
 }
 
-static int FakeGetProjectState(ReaProject* project, const char* /*section*/, const char* key,
-                               char* text, int textSize)
+static int FakeGetProjectState(ReaProject* project, const char* /*section*/, const char* key, char* text, int textSize)
 {
     return snprintf(text, textSize, "%s", GetFakeProject(project)->projectState[key].c_str());
 }
 
-static int FakeSetProjectState(ReaProject* project, const char* /*section*/, const char* key,
-                               const char* text)
+static int FakeSetProjectState(ReaProject* project, const char* /*section*/, const char* key, const char* text)
 {
     GetFakeProject(project)->projectState[key] = text;
     return 0;
@@ -152,30 +166,43 @@ static bool FakeGetFxName(MediaTrack* track, int index, char* text, int textSize
     return true;
 }
 
-static bool FakeGetFxConfig(MediaTrack* handle, int index, const char* name, char* text,
-                            int textSize)
+static bool FakeGetFxConfig(MediaTrack* handle, int index, const char* name, char* text, int textSize)
 {
     fake->configReadCount++;
     FakeFx* fx = GetFakeFx(handle, index);
     if (strcmp(name, "pdc") == 0)
+    {
         snprintf(text, textSize, "%d", fx->latency);
+    }
     else if (strcmp(name, "chain_pdc_mode") == 0)
+    {
         snprintf(text, textSize, "%s", GetFakeTrack(handle)->pdcMode.c_str());
+    }
     else if (strcmp(name, "renamed_name") == 0)
+    {
         snprintf(text, textSize, "%s", fx->renamedName.c_str());
+    }
     else if (strcmp(name, "fx_name") == 0)
+    {
         snprintf(text, textSize, "%s", fx->name.c_str());
+    }
     else
+    {
         return false;
+    }
     return true;
 }
 
 static bool FakeSetFxConfig(MediaTrack* handle, int index, const char* name, const char* text)
 {
     if (strcmp(name, "chain_pdc_mode") == 0)
+    {
         GetFakeTrack(handle)->pdcMode = text;
+    }
     else if (strcmp(name, "renamed_name") == 0)
+    {
         GetFakeFx(handle, index)->renamedName = text;
+    }
     return true;
 }
 
@@ -185,7 +212,9 @@ static void FakeSetFxEnabled(MediaTrack* handle, int index, bool enabled)
     UserAction userAction = fake->whileMessageBoxIsOpen;
     fake->whileMessageBoxIsOpen = nullptr;
     if (userAction)
+    {
         userAction();
+    }
 }
 
 static void FakeGuidToString(const GUID* guid, char* text)
@@ -208,46 +237,87 @@ static bool FakeGetAudioDeviceInfo(const char* /*name*/, char* text, int textSiz
 static bool IsFakeMaster(MediaTrack* track)
 {
     for (FakeReaper* project : openProjects)
+    {
         if ((FakeTrack*)track == project->master.get())
+        {
             return true;
+        }
+    }
     return false;
 }
 
 static void InstallFakeApi()
 {
-    Audio_IsRunning = [] { return 1; };
-    GetAppVersion = [] { return "7.86/x64"; };
+    Audio_IsRunning = []
+    {
+        return 1;
+    };
+    GetAppVersion = []
+    {
+        return "7.86/x64";
+    };
     GetAudioDeviceInfo = FakeGetAudioDeviceInfo;
-    GetGlobalAutomationOverride = [] { return -1; };
+    GetGlobalAutomationOverride = []
+    {
+        return -1;
+    };
     GetMasterTrack = [](ReaProject* project)
-    { return (MediaTrack*)GetFakeProject(project)->master.get(); };
-    CountTracks = [](ReaProject* project) { return (int)GetFakeProject(project)->tracks.size(); };
+    {
+        return (MediaTrack*)GetFakeProject(project)->master.get();
+    };
+    CountTracks = [](ReaProject* project)
+    {
+        return (int)GetFakeProject(project)->tracks.size();
+    };
     EnumProjects = FakeEnumProjects;
     GetProjExtState = FakeGetProjectState;
     GetProjectStateChangeCount = [](ReaProject* project)
-    { return GetFakeProject(project)->undoStepCount; };
+    {
+        return GetFakeProject(project)->undoStepCount;
+    };
     GetSetMediaTrackInfo = FakeGetSetTrackInfo;
     GetSetMediaTrackInfo_String = FakeGetSetTrackText;
     GetTrack = [](ReaProject* project, int index)
-    { return (MediaTrack*)GetFakeProject(project)->tracks[index].get(); };
-    GetTrackAutomationMode = [](MediaTrack*) { return 0; };
+    {
+        return (MediaTrack*)GetFakeProject(project)->tracks[index].get();
+    };
+    GetTrackAutomationMode = [](MediaTrack*)
+    {
+        return 0;
+    };
     // Only the master has a hardware output, and there are no other sends.
     GetTrackNumSends = [](MediaTrack* track, int category)
-    { return category > 0 && IsFakeMaster(track) ? 1 : 0; };
-    GetTrackSendInfo_Value = [](MediaTrack*, int, int, const char*) { return 0.0; };
+    {
+        return category > 0 && IsFakeMaster(track) ? 1 : 0;
+    };
+    GetTrackSendInfo_Value = [](MediaTrack*, int, int, const char*)
+    {
+        return 0.0;
+    };
     PreventUIRefresh = [](int) {};
     SetGlobalAutomationOverride = [](int) {};
     SetProjExtState = FakeSetProjectState;
-    TrackFX_GetCount = [](MediaTrack* track) { return (int)GetFakeTrack(track)->fxs.size(); };
+    TrackFX_GetCount = [](MediaTrack* track)
+    {
+        return (int)GetFakeTrack(track)->fxs.size();
+    };
     TrackFX_GetEnabled = [](MediaTrack* track, int index)
-    { return GetFakeFx(track, index)->enabled; };
+    {
+        return GetFakeFx(track, index)->enabled;
+    };
     TrackFX_GetFXGUID = FakeGetFxGuid;
     TrackFX_GetFXName = FakeGetFxName;
     TrackFX_GetNamedConfigParm = FakeGetFxConfig;
-    TrackFX_GetRecCount = [](MediaTrack*) { return 0; };
+    TrackFX_GetRecCount = [](MediaTrack*)
+    {
+        return 0;
+    };
     TrackFX_SetEnabled = FakeSetFxEnabled;
     TrackFX_SetNamedConfigParm = FakeSetFxConfig;
-    Undo_BeginBlock2 = [](ReaProject* project) { GetFakeProject(project); };
+    Undo_BeginBlock2 = [](ReaProject* project)
+    {
+        GetFakeProject(project);
+    };
     Undo_CanRedo2 = [](ReaProject* project) -> const char*
     {
         GetFakeProject(project);
@@ -259,11 +329,16 @@ static void InstallFakeApi()
         return nullptr;
     };
     Undo_EndBlock2 = [](ReaProject* project, const char*, int)
-    { GetFakeProject(project)->undoStepCount++; };
+    {
+        GetFakeProject(project)->undoStepCount++;
+    };
     ValidatePtr2 = FakeValidatePointer;
     guidToString = FakeGuidToString;
     plugin_register = FakeRegister;
-    time_precise = [] { return 0.0; };
+    time_precise = []
+    {
+        return 0.0;
+    };
 }
 
 class ReallmTest : public testing::Test
@@ -277,7 +352,9 @@ protected:
         fake = &reaper;
         InstallFakeApi();
         if (registered.empty())
+        {
             reallm::Register();
+        }
     }
 
     FakeReaper reaper;
@@ -312,7 +389,9 @@ static void DeleteFakeTrack(int index)
 static void CloseCurrentProject()
 {
     for (std::unique_ptr<FakeTrack>& track : fake->tracks)
+    {
         track->isDeleted = true;
+    }
     fake->master->isDeleted = true;
     openProjects.erase(std::find(openProjects.begin(), openProjects.end(), fake));
     fake = openProjects[0];
@@ -351,8 +430,12 @@ static std::string DescribeFx(const FakeTrack& track)
 static bool HasPrefix(const FakeTrack& track)
 {
     for (const FakeFx& fx : track.fxs)
+    {
         if (fx.renamedName.compare(0, 4, "llm ") == 0)
+        {
             return true;
+        }
+    }
     return false;
 }
 
@@ -381,7 +464,10 @@ TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreDisabled)
 {
     AddTrack(true, {1000, 2000});
     FakeTrack* lastTrack = AddTrack(true, {3000});
-    fake->whileMessageBoxIsOpen = [] { DeleteFakeTrack(0); };
+    fake->whileMessageBoxIsOpen = []
+    {
+        DeleteFakeTrack(0);
+    };
     RunAction();
     RunCycle();
     RunCycle();
@@ -393,7 +479,10 @@ TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreDisabled)
 TEST_F(ReallmTest, FxCanBeMovedWhileFxAreDisabled)
 {
     FakeTrack* track = AddTrack(true, {1000, 2000, 512});
-    fake->whileMessageBoxIsOpen = [] { MoveLastFxToStart(fake->tracks[0].get()); };
+    fake->whileMessageBoxIsOpen = []
+    {
+        MoveLastFxToStart(fake->tracks[0].get());
+    };
     RunAction();
     RunCycle();
     EXPECT_TRUE(track->fxs[0].enabled) << "ReaLlm disabled an fx that fits";
@@ -411,7 +500,10 @@ TEST_F(ReallmTest, TrackCanBeDeletedWhileFxAreRestored)
     FakeTrack* lastTrack = AddTrack(true, {3000});
     RunAction();
     RunCycle();
-    fake->whileMessageBoxIsOpen = [] { DeleteFakeTrack(0); };
+    fake->whileMessageBoxIsOpen = []
+    {
+        DeleteFakeTrack(0);
+    };
     RunAction();
     EXPECT_EQ(DescribeFx(*lastTrack), "3000");
     EXPECT_FALSE(HasPrefix(*lastTrack));
@@ -422,7 +514,10 @@ TEST_F(ReallmTest, FxCanBeMovedWhileFxAreRestored)
     FakeTrack* track = AddTrack(true, {1000, 2000, 3000});
     RunAction();
     RunCycle();
-    fake->whileMessageBoxIsOpen = [] { MoveLastFxToStart(fake->tracks[0].get()); };
+    fake->whileMessageBoxIsOpen = []
+    {
+        MoveLastFxToStart(fake->tracks[0].get());
+    };
     RunAction();
     EXPECT_EQ(DescribeFx(*track), "3000 1000 2000");
     EXPECT_FALSE(HasPrefix(*track));
@@ -484,7 +579,9 @@ TEST_F(ReallmTest, FollowsChangesOfTheSavedState)
 TEST_F(ReallmTest, ReadsNoFxSettingsOfUnmonitoredTracks)
 {
     for (int i = 0; i < 100; i++)
+    {
         AddTrack(false, {1000, 2000, 3000});
+    }
     AddTrack(true, {});
     RunAction();
     RunCycle();

@@ -39,7 +39,13 @@ TEST(NetworkTest, SplitAndMergeReturnsAllPaths)
     network.addLink(3, 2);
     network.addLink(4, 5);
 
-    EXPECT_EQ(FindPaths(&network, 1, 5), (Paths{{1, 2, 4, 5}, {1, 3, 2, 4, 5}}));
+    EXPECT_EQ(
+        FindPaths(&network, 1, 5),
+        (Paths{
+            {1, 2, 4, 5},
+            {1, 3, 2, 4, 5}
+    })
+    );
 }
 
 TEST(NetworkTest, DuplicateLinksGiveOnePath)
@@ -48,7 +54,12 @@ TEST(NetworkTest, DuplicateLinksGiveOnePath)
     network.addLink(1, 2);
     network.addLink(1, 2);
 
-    EXPECT_EQ(FindPaths(&network, 1, 2), (Paths{{1, 2}}));
+    EXPECT_EQ(
+        FindPaths(&network, 1, 2),
+        (Paths{
+            {1, 2}
+    })
+    );
 }
 
 TEST(NetworkTest, LoopsEnd)
@@ -59,15 +70,24 @@ TEST(NetworkTest, LoopsEnd)
     network.addLink(2, 1);
     network.addLink(2, 3);
 
-    EXPECT_EQ(FindPaths(&network, 1, 3), (Paths{{1, 2, 3}}));
+    EXPECT_EQ(
+        FindPaths(&network, 1, 3),
+        (Paths{
+            {1, 2, 3}
+    })
+    );
 }
 
 TEST(NetworkTest, FindPathsStopsAtMaximum)
 {
     Network<int> network;
     for (int from = 0; from < 40; from++)
+    {
         for (int to = from + 1; to < 40; to++)
+        {
             network.addLink(from, to);
+        }
+    }
 
     Paths paths;
     network.findPaths(0, 39, 10, &paths);
@@ -79,8 +99,12 @@ TEST(NetworkTest, FindPathsSkipsDeadEnds)
 {
     Network<int> network;
     for (int from = 0; from < 40; from++)
+    {
         for (int to = from + 1; to < 40; to++)
+        {
             network.addLink(from, to);
+        }
+    }
 
     EXPECT_EQ(FindPaths(&network, 0, 99), Paths{});
 }
@@ -93,17 +117,25 @@ TEST(NetworkTest, FindPathsEndsWhenManyBusesFeedBack)
     {
         network.addLink(0, bus);
         for (int otherBus = 1; otherBus <= 12; otherBus++)
+        {
             if (otherBus != bus)
+            {
                 network.addLink(bus, otherBus);
+            }
+        }
         network.addLink(bus, 0);
     }
     network.addLink(0, 13);
 
-    EXPECT_EQ(FindPaths(&network, 0, 13), (Paths{{0, 13}}));
+    EXPECT_EQ(
+        FindPaths(&network, 0, 13),
+        (Paths{
+            {0, 13}
+    })
+    );
 }
 
-static void AddAllPaths(const std::vector<std::vector<bool>>& isLinked, int toNode,
-                        std::vector<int> path, Paths* paths)
+static void AddAllPaths(const std::vector<std::vector<bool>>& isLinked, int toNode, std::vector<int> path, Paths* paths)
 {
     if (path.back() == toNode)
     {
@@ -113,7 +145,9 @@ static void AddAllPaths(const std::vector<std::vector<bool>>& isLinked, int toNo
     for (int next = 0; next < (int)isLinked.size(); next++)
     {
         if (!isLinked[path.back()][next] || std::find(path.begin(), path.end(), next) != path.end())
+        {
             continue;
+        }
         std::vector<int> longerPath = path;
         longerPath.push_back(next);
         AddAllPaths(isLinked, toNode, longerPath, paths);
@@ -129,10 +163,13 @@ TEST(NetworkTest, FindPathsFindsEveryPathWithLoops)
         std::vector<std::vector<bool>> isLinked(4, std::vector<bool>(4, false));
         unsigned int bit = 0;
         for (int from = 0; from < 4; from++)
+        {
             for (int to = 0; to < 4; to++)
             {
                 if (from == to)
+                {
                     continue;
+                }
                 if ((linkBits >> bit) & 1U)
                 {
                     network.addLink(from, to);
@@ -140,6 +177,7 @@ TEST(NetworkTest, FindPathsFindsEveryPathWithLoops)
                 }
                 bit++;
             }
+        }
 
         Paths expected;
         AddAllPaths(isLinked, 3, {0}, &expected);
@@ -190,18 +228,28 @@ TEST(NetworkTest, SortMatchesAllPathsWithoutLoops)
         std::vector<std::vector<int>> linkedPairs;
         unsigned int bit = 0;
         for (int from = 0; from < 5; from++)
+        {
             for (int to = from + 1; to < 5; to++, bit++)
+            {
                 if ((linkBits >> bit) & 1U)
                 {
                     network.addLink(from, to);
                     linkedPairs.push_back({from, to});
                 }
+            }
+        }
 
         std::vector<int> expected;
         for (int input : {0, 1})
+        {
             for (int output : {3, 4})
+            {
                 for (const std::vector<int>& path : FindPaths(&network, input, output))
+                {
                     expected.insert(expected.end(), path.begin(), path.end());
+                }
+            }
+        }
         std::sort(expected.begin(), expected.end());
         expected.erase(std::unique(expected.begin(), expected.end()), expected.end());
 
