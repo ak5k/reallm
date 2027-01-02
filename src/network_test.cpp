@@ -5,18 +5,55 @@
 
 #include <gtest/gtest.h>
 
+using reallm::Network;
+using reallm::NetworkPaths;
+
 typedef std::vector<std::vector<int>> Paths;
 
-static Paths FindPaths(Network<int>* network, int fromNode, int toNode)
+static Paths FindPaths(Network* network, int fromNode, int toNode)
 {
+    NetworkPaths found;
+    network->findPaths(fromNode, toNode, 1000, &found);
+
     Paths paths;
-    network->findPaths(fromNode, toNode, 1000, &paths);
+    int start = 0;
+    for (int end : found.ends)
+    {
+        paths.emplace_back(found.nodes.begin() + start, found.nodes.begin() + end);
+        start = end;
+    }
     return paths;
+}
+
+static std::vector<int> SortBetween(Network* network, const std::vector<int>& inputs, const std::vector<int>& outputs)
+{
+    std::vector<int> sorted = {99}; // from an earlier call
+    network->sortBetween(inputs, outputs, &sorted);
+    return sorted;
+}
+
+TEST(NetworkTest, ResetRemovesTheLinks)
+{
+    Network network;
+    network.reset(3);
+    network.addLink(0, 1);
+    network.addLink(1, 2);
+    network.reset(4);
+    network.addLink(0, 3);
+
+    EXPECT_EQ(FindPaths(&network, 0, 2), Paths{});
+    EXPECT_EQ(
+        FindPaths(&network, 0, 3),
+        (Paths{
+            {0, 3}
+    })
+    );
 }
 
 TEST(NetworkTest, UnconnectedNodesHaveNoPath)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 2);
 
     EXPECT_EQ(FindPaths(&network, 1, 3), Paths{});
@@ -25,14 +62,16 @@ TEST(NetworkTest, UnconnectedNodesHaveNoPath)
 
 TEST(NetworkTest, NodeHasPathToItself)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
 
     EXPECT_EQ(FindPaths(&network, 1, 1), (Paths{{1}}));
 }
 
 TEST(NetworkTest, SplitAndMergeReturnsAllPaths)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 2);
     network.addLink(1, 3);
     network.addLink(2, 4);
@@ -50,7 +89,8 @@ TEST(NetworkTest, SplitAndMergeReturnsAllPaths)
 
 TEST(NetworkTest, DuplicateLinksGiveOnePath)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 2);
     network.addLink(1, 2);
 
@@ -64,7 +104,8 @@ TEST(NetworkTest, DuplicateLinksGiveOnePath)
 
 TEST(NetworkTest, LoopsEnd)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 1);
     network.addLink(1, 2);
     network.addLink(2, 1);
@@ -80,7 +121,8 @@ TEST(NetworkTest, LoopsEnd)
 
 TEST(NetworkTest, FindPathsStopsAtMaximum)
 {
-    Network<int> network;
+    Network network;
+    network.reset(40);
     for (int from = 0; from < 40; from++)
     {
         for (int to = from + 1; to < 40; to++)
@@ -89,15 +131,16 @@ TEST(NetworkTest, FindPathsStopsAtMaximum)
         }
     }
 
-    Paths paths;
+    NetworkPaths paths;
     network.findPaths(0, 39, 10, &paths);
-    EXPECT_EQ(paths.size(), 10U);
+    EXPECT_EQ(paths.ends.size(), 10U);
 }
 
 // Without skipping them, 40 nodes have far too many dead ends to finish.
 TEST(NetworkTest, FindPathsSkipsDeadEnds)
 {
-    Network<int> network;
+    Network network;
+    network.reset(100);
     for (int from = 0; from < 40; from++)
     {
         for (int to = from + 1; to < 40; to++)
@@ -112,7 +155,8 @@ TEST(NetworkTest, FindPathsSkipsDeadEnds)
 // The buses lead to the output only through the source, so every path into them is a dead end.
 TEST(NetworkTest, FindPathsEndsWhenManyBusesFeedBack)
 {
-    Network<int> network;
+    Network network;
+    network.reset(14);
     for (int bus = 1; bus <= 12; bus++)
     {
         network.addLink(0, bus);
@@ -159,7 +203,8 @@ TEST(NetworkTest, FindPathsFindsEveryPathWithLoops)
 {
     for (unsigned int linkBits = 0; linkBits < 4096; linkBits++)
     {
-        Network<int> network;
+        Network network;
+        network.reset(4);
         std::vector<std::vector<bool>> isLinked(4, std::vector<bool>(4, false));
         unsigned int bit = 0;
         for (int from = 0; from < 4; from++)
@@ -187,33 +232,36 @@ TEST(NetworkTest, FindPathsFindsEveryPathWithLoops)
 
 TEST(NetworkTest, SortSkipsNodesThatLeadToNoOutput)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 2);
     network.addLink(1, 3);
     network.addLink(4, 2);
 
-    EXPECT_EQ(network.sortBetween({1}, {2}), (std::vector<int>{1, 2}));
-    EXPECT_EQ(network.sortBetween({3}, {2}), std::vector<int>{});
+    EXPECT_EQ(SortBetween(&network, {1}, {2}), (std::vector<int>{1, 2}));
+    EXPECT_EQ(SortBetween(&network, {3}, {2}), std::vector<int>{});
 }
 
 TEST(NetworkTest, SortContinuesAfterAnOutput)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 2);
     network.addLink(2, 3);
 
-    EXPECT_EQ(network.sortBetween({1}, {2, 3}), (std::vector<int>{1, 2, 3}));
+    EXPECT_EQ(SortBetween(&network, {1}, {2, 3}), (std::vector<int>{1, 2, 3}));
 }
 
 TEST(NetworkTest, SortIncludesEveryNodeOfALoop)
 {
-    Network<int> network;
+    Network network;
+    network.reset(6);
     network.addLink(1, 2);
     network.addLink(2, 1);
     network.addLink(1, 3);
     network.addLink(4, 2);
 
-    std::vector<int> sorted = network.sortBetween({1, 4}, {3});
+    std::vector<int> sorted = SortBetween(&network, {1, 4}, {3});
     EXPECT_EQ(sorted.front(), 4);
     std::sort(sorted.begin(), sorted.end());
     EXPECT_EQ(sorted, (std::vector<int>{1, 2, 3, 4}));
@@ -224,7 +272,8 @@ TEST(NetworkTest, SortMatchesAllPathsWithoutLoops)
 {
     for (unsigned int linkBits = 0; linkBits < 1024; linkBits++)
     {
-        Network<int> network;
+        Network network;
+        network.reset(5);
         std::vector<std::vector<int>> linkedPairs;
         unsigned int bit = 0;
         for (int from = 0; from < 5; from++)
@@ -253,7 +302,7 @@ TEST(NetworkTest, SortMatchesAllPathsWithoutLoops)
         std::sort(expected.begin(), expected.end());
         expected.erase(std::unique(expected.begin(), expected.end()), expected.end());
 
-        std::vector<int> sorted = network.sortBetween({0, 1}, {3, 4});
+        std::vector<int> sorted = SortBetween(&network, {0, 1}, {3, 4});
         for (const std::vector<int>& pair : linkedPairs)
         {
             auto from = std::find(sorted.begin(), sorted.end(), pair[0]);

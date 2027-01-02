@@ -14,6 +14,7 @@
 
 #include <WDL/wdltypes.h>
 #include <reaper_plugin_functions.h>
+#include <realtime_check.h>
 
 #include <gtest/gtest.h>
 
@@ -28,6 +29,7 @@ public:
     std::string renamedName;
     int latency{0};
     bool enabled{true};
+    double parameter{1.}; // the only one
 };
 
 class FakeTrack
@@ -213,6 +215,7 @@ static void FakeSetFxEnabled(MediaTrack* handle, int index, bool enabled)
     fake->whileMessageBoxIsOpen = nullptr;
     if (userAction)
     {
+        ALLOW_BLOCKING_HERE(); // only the fakes that it changes
         userAction();
     }
 }
@@ -270,13 +273,13 @@ static void InstallFakeApi()
         return (int)GetFakeProject(project)->tracks.size();
     };
     EnumProjects = FakeEnumProjects;
-    GetProjExtState = FakeGetProjectState;
+    GetProjExtState = WITHOUT_CHECK(FakeGetProjectState);
     GetProjectStateChangeCount = [](ReaProject* project)
     {
         return GetFakeProject(project)->undoStepCount;
     };
     GetSetMediaTrackInfo = FakeGetSetTrackInfo;
-    GetSetMediaTrackInfo_String = FakeGetSetTrackText;
+    GetSetMediaTrackInfo_String = WITHOUT_CHECK(FakeGetSetTrackText);
     GetTrack = [](ReaProject* project, int index)
     {
         return (MediaTrack*)GetFakeProject(project)->tracks[index].get();
@@ -296,7 +299,7 @@ static void InstallFakeApi()
     };
     PreventUIRefresh = [](int) {};
     SetGlobalAutomationOverride = [](int) {};
-    SetProjExtState = FakeSetProjectState;
+    SetProjExtState = WITHOUT_CHECK(FakeSetProjectState);
     TrackFX_GetCount = [](MediaTrack* track)
     {
         return (int)GetFakeTrack(track)->fxs.size();
@@ -313,7 +316,27 @@ static void InstallFakeApi()
         return 0;
     };
     TrackFX_SetEnabled = FakeSetFxEnabled;
-    TrackFX_SetNamedConfigParm = FakeSetFxConfig;
+    TrackFX_SetNamedConfigParm = WITHOUT_CHECK(FakeSetFxConfig);
+    TrackFX_GetParamNormalized = [](MediaTrack* track, int index, int)
+    {
+        return GetFakeFx(track, index)->parameter;
+    };
+    TrackFX_SetParamNormalized = [](MediaTrack* track, int index, int, double value)
+    {
+        GetFakeFx(track, index)->parameter = value;
+        return true;
+    };
+    GetMediaTrackInfo_Value = [](MediaTrack* track, const char*) // the number of the track, or -1 for the master
+    {
+        for (int i = 0; i < (int)fake->tracks.size(); i++)
+        {
+            if ((FakeTrack*)track == fake->tracks[i].get())
+            {
+                return i + 1.;
+            }
+        }
+        return -1.;
+    };
     Undo_BeginBlock2 = [](ReaProject* project)
     {
         GetFakeProject(project);
@@ -334,7 +357,7 @@ static void InstallFakeApi()
     };
     ValidatePtr2 = FakeValidatePointer;
     guidToString = FakeGuidToString;
-    plugin_register = FakeRegister;
+    plugin_register = WITHOUT_CHECK(FakeRegister);
     time_precise = []
     {
         return 0.0;
@@ -573,6 +596,100 @@ TEST_F(ReallmTest, FollowsChangesOfTheSavedState)
     EXPECT_EQ(DescribeFx(*track), "(1000)") << "still safe";
     EXPECT_EQ(fake->projectState["reallm"], disabledState);
     RunAction();
+}
+
+// A string stores a short name in itself, so only long ones show whether the heap is used.
+#define LONG_FX_NAME "An fx with a name that is longer than others"
+
+static std::string GetSafed()
+{
+    char text[256] = "";
+    ((void (*)(char*, int))registered["API_Llm_GetSafed"])(text, sizeof(text));
+    return text;
+}
+
+TEST_F(ReallmTest, FxCanBeSetAsSafeByName)
+{
+    void (*setSafed)(const char*, bool) = (void (*)(const char*, bool))registered["API_Llm_SetSafed"];
+    FakeTrack* track = AddTrack(true, {1000, 2000});
+    track->fxs[0].name = LONG_FX_NAME;
+    setSafed(LONG_FX_NAME, true);
+    setSafed(LONG_FX_NAME, true);
+    setSafed("Another fx with a long name", true);
+    setSafed("Another fx with a long name", false);
+    RunCycle();
+    EXPECT_EQ(DescribeFx(*track), "1000 (2000)");
+    EXPECT_EQ(GetSafed(), "1:1|" LONG_FX_NAME);
+    ((void (*)(bool))registered["API_Llm_SetClearSafe"])(false);
+    EXPECT_EQ(GetSafed(), "");
+    RunAction();
+    RunAction();
+}
+
+TEST_F(ReallmTest, ParameterChangeReplacesTheBypass)
+{
+    typedef void (*SetParameterChange)(const char*, int, double, double);
+    SetParameterChange setChange = (SetParameterChange)registered["API_Llm_SetParameterChange"];
+    FakeTrack* track = AddTrack(true, {1000});
+    track->fxs[0].name = LONG_FX_NAME;
+    setChange("Another fx with a long name", 1, 0.5, 1.);
+    setChange(LONG_FX_NAME, 2, 0.25, 0.75);
+    setChange("Another fx with a long name", 1, 1., 1.);
+    RunAction();
+    RunCycle();
+    EXPECT_TRUE(track->fxs[0].enabled);
+    EXPECT_EQ(track->fxs[0].parameter, 0.25);
+    RunAction();
+    EXPECT_EQ(track->fxs[0].parameter, 0.75);
+    setChange(nullptr, -666, 0., 0.);
+}
+
+static std::string GetPaths()
+{
+    typedef void (*GetPaths)(bool, MediaTrack*, MediaTrack*, char*, int);
+    char text[256] = "";
+    ((GetPaths)registered["API_Llm_GetPaths"])(true, nullptr, nullptr, text, sizeof(text));
+    return text;
+}
+
+TEST_F(ReallmTest, PathsNameTheDisabledFx)
+{
+    AddTrack(true, {1000, 1, 2000});
+    AddTrack(false, {});
+    AddTrack(true, {});
+    RunAction();
+    RunCycle();
+    EXPECT_EQ(GetPaths(), "1:1.3,-1;3,-1");
+    RunAction();
+}
+
+TEST_F(ReallmTest, ScriptCanReadAnotherTabWhileFxAreDisabled)
+{
+    static std::string paths;
+    static std::string safed;
+    openProjects.push_back(&otherTab);
+    fake = &otherTab;
+    AddTrack(true, {});
+    fake = &reaper;
+    FakeTrack* track = AddTrack(true, {1000, 2000});
+    FakeTrack* lastTrack = AddTrack(true, {3000, 1});
+    fake->whileMessageBoxIsOpen = []
+    {
+        FakeReaper* current = fake;
+        fake = openProjects[1];
+        paths = GetPaths();
+        safed = GetSafed();
+        fake = current;
+    };
+    RunAction();
+    RunCycle();
+    EXPECT_EQ(paths, "1,-1");
+    EXPECT_EQ(safed, "");
+    EXPECT_EQ(DescribeFx(*track), "(1000) (2000)");
+    EXPECT_EQ(DescribeFx(*lastTrack), "(3000) 1");
+    RunAction();
+    EXPECT_EQ(DescribeFx(*track), "1000 2000");
+    EXPECT_EQ(DescribeFx(*lastTrack), "3000 1");
 }
 
 // Each of these reads takes time in every cycle, and most tracks of a project are not monitored.

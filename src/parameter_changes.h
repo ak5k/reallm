@@ -1,23 +1,20 @@
 #pragma once
 
 #include <string>
-#include <vector>
 
 namespace reallm
 {
 
-class ParameterChange
+struct ParameterChange
 {
-public:
-    std::string fxName;
-    int parameterIndex{0};
-    double val1{0.0};
-    double val2{0.0};
+    int parameterIndex;
+    double val1;
+    double val2;
 };
 
-// Turns the changes, without their fx names, into the text "index:val1:val2|..." that projects
-// save.
-std::string FormatParameterChanges(const std::vector<ParameterChange>& changes);
+// Projects save the changes as the text "index:val1:val2|...".
+void AppendParameterChange(const ParameterChange& change, std::string* text);
 
-std::vector<ParameterChange> ParseParameterChanges(const std::string& text);
+// Reads the next change, and moves the position behind it. Returns false at the end, or when the text is damaged.
+bool ReadParameterChange(const char** position, ParameterChange* change);
 } // namespace reallm
