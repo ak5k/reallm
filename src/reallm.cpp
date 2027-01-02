@@ -1,7 +1,7 @@
 #include "reallm.h"
 #include "network.h"
 #include "parameter_changes.h"
-#include "reaper_vararg.h"
+#include <reascript_vararg.h>
 #include "reaper_version.h"
 #include <algorithm>
 #include <cmath>
@@ -1673,12 +1673,12 @@ static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOu
     CopyText(REALLM_VERSION_COMMIT, commitOut, commitSize);
 }
 
-#define REGISTER_API(name)                                                                              \
-    do                                                                                                  \
-    {                                                                                                   \
-        plugin_register("API_Llm_" #name, (void*)(name));                                               \
-        plugin_register("APIdef_Llm_" #name, (void*)defstring_##name);                                  \
-        plugin_register("APIvararg_Llm_" #name, reinterpret_cast<void*>(&InvokeReaScriptAPI<&(name)>)); \
+#define REGISTER_API(name)                                                                           \
+    do                                                                                               \
+    {                                                                                                \
+        plugin_register("API_Llm_" #name, (void*)(name));                                            \
+        plugin_register("APIdef_Llm_" #name, (void*)defstring_##name);                               \
+        plugin_register("APIvararg_Llm_" #name, reinterpret_cast<void*>(&ReaScript::Call<&(name)>)); \
     } while (0)
 
 void Register()
