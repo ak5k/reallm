@@ -1539,7 +1539,7 @@ static void GetPaths(
     MediaTrack* startInOptional,
     MediaTrack* endInOptional,
     char* pathStringOut,
-    int pathStringOut_sz
+    int pathStringSize
 )
 {
     Project project = ReadProject(GetCurrentProject());
@@ -1553,7 +1553,7 @@ static void GetPaths(
     }
 
     // Every path takes at least two characters, so more paths would not fit.
-    size_t maxPaths = (std::max(pathStringOut_sz, 0) / 2) + 1;
+    size_t maxPaths = (std::max(pathStringSize, 0) / 2) + 1;
     std::vector<std::vector<MediaTrack*>> paths;
     for (MediaTrack* input : project.inputs)
     {
@@ -1583,7 +1583,7 @@ static void GetPaths(
             }
         }
     }
-    CopyText(result, pathStringOut, pathStringOut_sz);
+    CopyText(result, pathStringOut, pathStringSize);
 }
 
 static const char* defstring_GetSafed =
@@ -1596,7 +1596,7 @@ static const char* defstring_GetSafed =
     "a "
     "| delimited list of fx names that have been set safed.";
 
-static void GetSafed(char* safeStringOut, int safeStringOut_sz)
+static void GetSafed(char* safeStringOut, int safeStringSize)
 {
     std::string result;
     Project project = ReadProject(GetCurrentProject());
@@ -1618,7 +1618,7 @@ static void GetSafed(char* safeStringOut, int safeStringOut_sz)
     {
         result += "|" + name;
     }
-    CopyText(result, safeStringOut, safeStringOut_sz);
+    CopyText(result, safeStringOut, safeStringSize);
 }
 
 static const char* defstring_SetSafed =
@@ -1652,7 +1652,7 @@ static const char* defstring_GetVersion =
     "Get version. Returns the version of the plugin as integers and the commit "
     "hash as a string. The string is truncated to commitOut_sz.";
 
-static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char* commitOut, int commitOut_sz)
+static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char* commitOut, int commitSize)
 {
     if (majorOut)
     {
@@ -1670,7 +1670,7 @@ static void GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOu
     {
         *buildOut = REALLM_VERSION_BUILD;
     }
-    CopyText(REALLM_VERSION_COMMIT, commitOut, commitOut_sz);
+    CopyText(REALLM_VERSION_COMMIT, commitOut, commitSize);
 }
 
 #define REGISTER_API(name)                                                                              \
