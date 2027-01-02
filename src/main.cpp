@@ -11,6 +11,7 @@ REAPER_PLUGIN_DLL_EXPORT auto REAPER_PLUGIN_ENTRYPOINT(REAPER_PLUGIN_HINSTANCE h
     (void)hInstance;
     if (rec == nullptr) // quit
     {
+        reallm::Unregister();
         return 0;
     }
 

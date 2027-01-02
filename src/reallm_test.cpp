@@ -233,6 +233,12 @@ static void FakeGuidToString(const GUID* guid, char* text)
 
 static int FakeRegister(const char* name, void* pointer)
 {
+    if (name[0] == '-')
+    {
+        EXPECT_EQ(registered[name + 1], pointer) << name;
+        registered.erase(name + 1);
+        return 1;
+    }
     registered[name] = pointer;
     return COMMAND_ID;
 }
@@ -485,6 +491,17 @@ TEST_F(ReallmTest, DisablesFxOverTheLimitAndRestoresThem)
     RunAction();
     EXPECT_EQ(DescribeFx(*track), "512 1 2");
     EXPECT_FALSE(HasPrefix(*track));
+}
+
+TEST_F(ReallmTest, UnregistersAllThatItRegistered)
+{
+    EXPECT_FALSE(registered.empty());
+    reallm::Unregister();
+    for (const std::pair<const std::string, void*>& registration : registered)
+    {
+        ADD_FAILURE() << registration.first << " is still registered";
+    }
+    reallm::Unregister(); // nothing is left to do
 }
 
 TEST_F(ReallmTest, ReleasedMidiButtonDoesNotRunTheActionAgain)

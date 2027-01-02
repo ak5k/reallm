@@ -2018,35 +2018,60 @@ GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char* com
     CopyText(REALLM_VERSION_COMMIT, commitOut, commitSize);
 }
 
-#define REGISTER_API(name)                                                    \
-    do                                                                        \
-    {                                                                         \
-        plugin_register("API_Llm_" #name, (void*)(name));                     \
-        plugin_register("APIdef_Llm_" #name, (void*)defstring_##name);        \
-        plugin_register("APIvararg_Llm_" #name, (void*)REASCRIPT_CALL(name)); \
-    } while (0)
+struct Registration
+{
+    const char* type;
+    void* pointer;
+};
+
+#define API_FUNCTION(name)                                                             \
+    {"API_Llm_" #name, (void*)(name)}, {"APIdef_Llm_" #name, (void*)defstring_##name}, \
+    {                                                                                  \
+        "APIvararg_Llm_" #name, (void*)REASCRIPT_CALL(name)                            \
+    }
+
+static const Registration REGISTRATIONS[] = {
+    { "toggleaction", (void*)OnToggleActionState},
+    { "hookcommand2",            (void*)OnAction},
+    {"projectconfig",          &projectExtension},
+    {        "timer",             (void*)OnTimer},
+    API_FUNCTION(Do),
+    API_FUNCTION(GetVersion),
+    API_FUNCTION(SetSafed),
+    API_FUNCTION(GetSafed),
+    API_FUNCTION(GetPaths),
+    API_FUNCTION(SetKeepPdc),
+    API_FUNCTION(SetParameterChange),
+    API_FUNCTION(SetClearSafe),
+    API_FUNCTION(SetMonitoringFX),
+    API_FUNCTION(SetPdcLimit),
+};
 
 void Register()
 {
     state = std::make_unique<State>();
     state->reaperVersion = ParseReaperVersion(GetAppVersion());
-
     state->commandId = plugin_register("custom_action", &action);
-    plugin_register("toggleaction", (void*)OnToggleActionState);
-    plugin_register("hookcommand2", (void*)OnAction);
-    plugin_register("projectconfig", &projectExtension);
-    plugin_register("timer", (void*)OnTimer);
+    for (const Registration& registration : REGISTRATIONS)
+    {
+        plugin_register(registration.type, registration.pointer);
+    }
+}
 
-    REGISTER_API(Do);
-    REGISTER_API(GetVersion);
-    REGISTER_API(SetSafed);
-    REGISTER_API(GetSafed);
-    REGISTER_API(GetPaths);
-    REGISTER_API(SetKeepPdc);
-    REGISTER_API(SetParameterChange);
-    REGISTER_API(SetClearSafe);
-    REGISTER_API(SetMonitoringFX);
-    REGISTER_API(SetPdcLimit);
+void Unregister()
+{
+    if (!state)
+    {
+        return; // it did not start
+    }
+    for (const Registration& registration : REGISTRATIONS)
+    {
+        char type[64] = "";
+        snprintf(type, sizeof(type), "-%s", registration.type);
+        plugin_register(type, registration.pointer);
+    }
+    plugin_register("-custom_action", &action);
+    state.reset();
 }
 } // namespace reallm
 
