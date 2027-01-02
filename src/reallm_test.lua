@@ -1,4 +1,4 @@
--- Integration tests that run inside REAPER. Start them with run-reaper-tests.ps1,
+-- Integration tests that run inside REAPER. Start them with run-reaper-tests.sh,
 -- which gives every test its own REAPER process and an empty project.
 
 local REAFIR = "ReaFir"
@@ -142,7 +142,7 @@ end
 -- Saves as the project's own file, so REAPER does not ask about unsaved changes later.
 local function saveProject(name)
   local SET_AS_PROJECT_FILE = 8
-  local file = os.getenv("REALLM_TEST_DIR") .. "/" .. name .. ".rpp"
+  local file = os.getenv("REAPER_TEST_RESULT"):match("^(.*)[\\/]") .. "/" .. name .. ".rpp"
   reaper.Main_SaveProjectEx(0, file, SET_AS_PROJECT_FILE)
   assert(reaper.IsProjectDirty(0) == 0, "project is dirty after saving")
   return file
@@ -2366,28 +2366,30 @@ local function write(path, text)
   file:close()
 end
 
-if os.getenv("REALLM_TEST_LIST") then
-  local names = {}
-  for name in pairs(tests) do names[#names + 1] = name end
-  table.sort(names)
-  write(os.getenv("REALLM_TEST_LIST"), table.concat(names, "\n"))
-  return
+local filter = os.getenv("REAPER_TEST_FILTER") or ""
+local names = {}
+for name in pairs(tests) do
+  if name:find(filter) then names[#names + 1] = name end
 end
+table.sort(names)
 
-local resultFile = os.getenv("REALLM_TEST_RESULT")
+local resultFile = os.getenv("REAPER_TEST_RESULT")
+if os.getenv("REAPER_TEST_LIST") == "1" then return write(resultFile, table.concat(names, "\n")) end
+
+local name = assert(#names == 1 and names[1], "run one test at a time, with --each")
 local test = coroutine.create(function()
   assert(COMMAND ~= 0, "the ReaLlm action is not registered")
   reaper.SetMediaTrackInfo_Value(reaper.GetMasterTrack(0), "D_VOL", 0)
   reaper.Audio_Init()
   waitFor("audio device", function() return reaper.Audio_IsRunning() == 1 end, 10)
   sleep(0.3)
-  tests[os.getenv("REALLM_TEST_NAME")]()
+  tests[name]()
 end)
 
 local function run()
   local ok, message = coroutine.resume(test)
-  if not ok then return write(resultFile, "FAIL " .. tostring(message)) end
-  if coroutine.status(test) == "dead" then return write(resultFile, "PASS") end
+  if not ok then return write(resultFile, "FAIL " .. name .. ": " .. tostring(message)) end
+  if coroutine.status(test) == "dead" then return write(resultFile, "PASS " .. name) end
   reaper.defer(run)
 end
 run()

@@ -34,14 +34,16 @@ Configuring downloads the latest WDL and reaper-sdk; add `-DFETCHCONTENT_UPDATES
 
 ### Tests
 
-The integration tests in `src/reallm_test.lua` need Windows, PowerShell 7.6, and a portable REAPER, so CI does not run them:
+The integration tests in `src/reallm_test.lua` run in a throwaway copy of the installed REAPER, a new one for each test, so CI does not run them:
 
-1. Copy the REAPER program folder, for example to `D:\reaper-portable`, and create a `reaper.ini` there that contains the line `[REAPER]`.
-2. Start it with `reaper.exe -newinst -cfgfile D:\reaper-portable\reaper.ini`. Without `-cfgfile`, REAPER can open your normal profile instead.
-3. Select an audio device (Dummy Audio works too), turn off "Close audio device when stopped and application is inactive", and quit.
+```sh
+cmake --build --preset windows --target reaper_tests
+```
 
-```powershell
-./run-reaper-tests.ps1 -ReaperDir D:\reaper-portable -PluginPath build/windows/Debug/reaper_reallm-x64.dll
+To run only some of them, use Bash, on Windows that of Git:
+
+```sh
+./run-reaper-tests.sh build/windows/Debug/reaper_reallm-x64.dll --filter '<Lua pattern>'
 ```
 
 ### Installation
