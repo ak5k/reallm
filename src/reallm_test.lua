@@ -199,11 +199,11 @@ function tests.a_limit_that_is_not_a_number_is_ignored()
   equal(fxStates(track), "100", "states")
 end
 
-function tests.parameter_values_that_are_not_finite_are_ignored()
+function tests.parameter_values_out_of_range_are_ignored()
   local track = addMonitoredTrack()
   addReaFirs(track, 2)
   limitToOneReaFir()
-  for _, value in ipairs { 0 / 0, math.huge, -math.huge } do
+  for _, value in ipairs { 0 / 0, math.huge, -math.huge, 1e300 } do
     reaper.Llm_SetParameterChange(REAFIR, 4, value, 0.25)
     reaper.Llm_SetParameterChange(REAFIR, 4, 0.75, value)
   end

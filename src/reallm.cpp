@@ -30,6 +30,8 @@
 #define LATENCY_SETTLE_SECONDS        0.5  // until a plugin reports its latency after a parameter change
 #define MAX_RESTORE_ATTEMPTS          3    // when the user moves fx while ReaLlm restores them
 #define MAX_ROUNDING                  0.05 // of a normalized parameter value
+#define MAX_PDC_FACTOR                1e9  // audio buffers, more than any latency
+#define MAX_PARAMETER_VALUE           1e10 // either sign, for the values that scripts pass
 #define TEXT_SIZE                     2048
 #define MAX_SAVED_TEXT_SIZE           (16 * 1024 * 1024) // more means that the project file is damaged
 
@@ -1408,11 +1410,11 @@ static const char* defstring_SetPdcLimit =
 
 static void SetPdcLimit(double limit)
 {
-    if (std::isnan(limit))
+    double factor = std::abs(limit);
+    if (factor >= 0.) // a script can also pass something that is not a number
     {
-        return;
+        pdcFactor = std::min(factor, MAX_PDC_FACTOR);
     }
-    pdcFactor = std::abs(limit);
 }
 
 static const char* defstring_SetMonitoringFX =
@@ -1463,7 +1465,8 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
         parameterChanges.clear();
         return;
     }
-    if (!fxName || !std::isfinite(val1) || !std::isfinite(val2))
+    bool isInRange = std::abs(val1) <= MAX_PARAMETER_VALUE && std::abs(val2) <= MAX_PARAMETER_VALUE;
+    if (!fxName || !isInRange)
     {
         return;
     }
