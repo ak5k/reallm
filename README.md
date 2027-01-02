@@ -30,4 +30,4 @@ Install from [ReaPack](https://reapack.com) or [download the latest release](htt
 
 ## System requirements
 
-See the [system requirements](https://github.com/ak5k/reaper-common/blob/main/docs/system-requirements.md) of the released files, and how to [install](https://github.com/ak5k/reaper-common/blob/main/docs/system-requirements.md#install) them.
+See the [system requirements](https://github.com/ak5k/reaper-common/blob/main/docs/system-requirements.md) of the released files, and how to [install](https://github.com/ak5k/reaper-common/blob/main/docs/install.md) them.
