@@ -154,12 +154,7 @@ target_compile_definitions(
 )
 
 if(WIN32)
-    target_compile_definitions(
-        ${PROJECT_NAME}_lib
-        PUBLIC
-            NOMINMAX
-            UNICODE
-    )
+    target_compile_definitions(${PROJECT_NAME}_lib PUBLIC NOMINMAX)
 endif()
 
 if(NOT MSVC)
