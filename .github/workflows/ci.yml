@@ -11,66 +11,7 @@ permissions:
 
 jobs:
   build:
-    uses: ./.github/workflows/build-matrix.yml
+    uses: ak5k/reaper-common/.github/workflows/plugin-build.yml@main
 
-  tooling-linux:
-    name: Tooling Linux configure-build-test + clang-tidy
-    runs-on: ubuntu-latest
-    env:
-      ARCH: x86_64
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Configure
-        shell: bash
-        run: |
-          set -euo pipefail
-          # CMake skips a missing clang-tidy without an error; this lookup fails the step instead.
-          clang_tidy="$(command -v clang-tidy)"
-          cmake -B build/tooling -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCLANG_TIDY_PATH="$clang_tidy" \
-            -DWARNINGS_AS_ERRORS=ON
-
-      - name: Build
-        run: cmake --build build/tooling
-
-      - name: Test
-        run: ctest --test-dir build/tooling --output-on-failure
-
-  test-linux:
-    name: test-${{ matrix.preset }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [asan, tsan]
-        os: [ubuntu-latest]
-        include:
-          # The realtime sanitizer needs Clang 20 or later.
-          - preset: rtsan
-            os: ubuntu-26.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Cache CMake deps
-        uses: actions/cache@v6
-        with:
-          path: build/${{ matrix.preset }}/_deps
-          key: test-${{ matrix.preset }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake') }}
-
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang
-
-      - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
-
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
-
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }} -j
+  checks:
+    uses: ak5k/reaper-common/.github/workflows/plugin-checks.yml@main

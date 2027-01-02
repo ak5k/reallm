@@ -16,24 +16,21 @@ Use `ReaLlm: REAPER Low latency monitoring` REAPER action list toggle to enable/
 Also provides REAPER API functions for ReaScripting.
 API documentation available in REAPER Help > ReaScript documentation...
 
-### CMake presets (Windows)
+### Build and test
 
-Debug build and unit tests, with the newest installed Visual Studio:
+Needs CMake 4.2 or later. The build system is in [reaper-common](https://github.com/ak5k/reaper-common), a submodule. The presets are `windows` (Visual Studio), `macos` (Xcode) and `linux`:
 
-```powershell
-cmake --preset windows-msvc-debug
-cmake --build --preset windows-msvc-debug
-ctest --preset windows-msvc-debug
+```sh
+git clone --recurse-submodules https://github.com/ak5k/reallm
+cd reallm
+cmake --preset windows
+cmake --build --preset windows
+ctest --preset windows -j
 ```
 
-Release build:
+For a release build on Windows or macOS, use the build preset `windows-release` or `macos-release`. The build installs the plug-in to your REAPER; add `-DCMAKE_INSTALL_PREFIX=<folder>` to the `cmake --preset` command to install it elsewhere. Quit REAPER before you build again on Windows.
 
-```powershell
-cmake --preset windows-msvc-release
-cmake --build --preset windows-msvc-release
-```
-
-In a Visual Studio developer shell, the `windows-msvc-ninja-debug` and `windows-msvc-ninja-release` presets do the same with Ninja. Configuring downloads the latest WDL and reaper-sdk; add `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to work offline afterwards.
+Configuring downloads the latest WDL and reaper-sdk; add `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to work offline afterwards.
 
 ### Tests
 
@@ -44,7 +41,7 @@ The integration tests in `src/reallm_test.lua` need Windows, PowerShell 7.6, and
 3. Select an audio device (Dummy Audio works too), turn off "Close audio device when stopped and application is inactive", and quit.
 
 ```powershell
-./run-reaper-tests.ps1 -ReaperDir D:\reaper-portable -PluginPath build/windows-msvc-debug/Debug/reaper_reallm-x64.dll
+./run-reaper-tests.ps1 -ReaperDir D:\reaper-portable -PluginPath build/windows/Debug/reaper_reallm-x64.dll
 ```
 
 ### Installation
