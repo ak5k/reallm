@@ -2,6 +2,9 @@
 
 #include <algorithm>
 
+// Only paths past dead ends in loops need more than two
+#define RESERVED_FLAG_LISTS 16
+
 namespace reallm
 {
 
@@ -9,20 +12,20 @@ static void ResetLinks(int nodeCount, NetworkLinks* links)
 {
     links->firstLinks.assign(nodeCount, -1);
     links->lastLinks.assign(nodeCount, -1);
-    links->links.clear();
+    links->items.clear();
 }
 
 static void AppendLink(int owner, int target, NetworkLinks* links)
 {
-    int index = (int)links->links.size();
-    links->links.push_back({target, -1});
+    int index = (int)links->items.size();
+    links->items.push_back({target, -1});
     if (links->firstLinks[owner] < 0)
     {
         links->firstLinks[owner] = index;
     }
     else
     {
-        links->links[links->lastLinks[owner]].next = index;
+        links->items[links->lastLinks[owner]].next = index;
     }
     links->lastLinks[owner] = index;
 }
@@ -36,9 +39,9 @@ static void Collect(int node, const NetworkLinks& links, char* flags, std::vecto
         return;
     }
     flags[node] = 1;
-    for (int i = links.firstLinks[node]; i >= 0; i = links.links[i].next)
+    for (int i = links.firstLinks[node]; i >= 0; i = links.items[i].next)
     {
-        Collect(links.links[i].node, links, flags, nodes);
+        Collect(links.items[i].node, links, flags, nodes);
     }
     if (nodes)
     {
@@ -52,10 +55,10 @@ void Network::reserve(int maxNodeCount, int maxLinkCount)
     {
         links->firstLinks.reserve(maxNodeCount);
         links->lastLinks.reserve(maxNodeCount);
-        links->links.reserve(maxLinkCount);
+        links->items.reserve(maxLinkCount);
     }
     path.reserve(maxNodeCount);
-    masks.reserve((size_t)maxNodeCount * 16); // only paths past dead ends in loops need more than two
+    flags.reserve((size_t)maxNodeCount * RESERVED_FLAG_LISTS);
 }
 
 void Network::reset(int newNodeCount)
@@ -67,9 +70,9 @@ void Network::reset(int newNodeCount)
 
 void Network::addLink(int fromNode, int toNode)
 {
-    for (int i = linksFrom.firstLinks[fromNode]; i >= 0; i = linksFrom.links[i].next)
+    for (int i = linksFrom.firstLinks[fromNode]; i >= 0; i = linksFrom.items[i].next)
     {
-        if (linksFrom.links[i].node == toNode)
+        if (linksFrom.items[i].node == toNode)
         {
             return;
         }
@@ -80,9 +83,9 @@ void Network::addLink(int fromNode, int toNode)
 
 void Network::sortBetween(const std::vector<int>& inputs, const std::vector<int>& outputs, std::vector<int>* sorted)
 {
-    masks.assign((size_t)nodeCount * 2, 0);
-    char* leadsToOutput = masks.data();
-    char* isVisited = masks.data() + nodeCount;
+    flags.assign((size_t)nodeCount * 2, 0);
+    char* leadsToOutput = flags.data();
+    char* isVisited = flags.data() + nodeCount;
     for (int output : outputs)
     {
         Collect(output, linksTo, leadsToOutput, nullptr);
@@ -107,18 +110,18 @@ void Network::sortBetween(const std::vector<int>& inputs, const std::vector<int>
 
 void Network::findPaths(int fromNode, int toNode, int maxPathCount, NetworkPaths* paths)
 {
-    masks.assign(nodeCount, 0);
-    Collect(toNode, linksTo, masks.data(), nullptr);
+    flags.assign(nodeCount, 0);
+    Collect(toNode, linksTo, flags.data(), nullptr);
 
     path.clear();
-    if (masks[fromNode] && (int)paths->ends.size() < maxPathCount)
+    if (flags[fromNode] && (int)paths->ends.size() < maxPathCount)
     {
         visit(fromNode, toNode, 0, maxPathCount, paths);
     }
 }
 
-// The mask, of which this gets the position, has the nodes that lead to the end.
-void Network::visit(int node, int toNode, size_t leadingMask, int maxPathCount, NetworkPaths* paths)
+// From leadingStart on, flags tells which nodes lead to the last one.
+void Network::visit(int node, int toNode, size_t leadingStart, int maxPathCount, NetworkPaths* paths)
 {
     path.push_back(node);
     if (node == toNode)
@@ -131,29 +134,29 @@ void Network::visit(int node, int toNode, size_t leadingMask, int maxPathCount, 
 
     // Only a loop has dead ends: nodes that lead to the end only through a node in the path.
     // After the first one, skip the others, since their number grows with the factorial.
-    size_t maskStart = masks.size();
+    size_t ownStart = flags.size();
     for (int i = linksFrom.firstLinks[node]; i >= 0 && (int)paths->ends.size() < maxPathCount;
-         i = linksFrom.links[i].next)
+         i = linksFrom.items[i].next)
     {
-        int next = linksFrom.links[i].node;
-        if (!masks[leadingMask + next] || std::find(path.begin(), path.end(), next) != path.end())
+        int next = linksFrom.items[i].node;
+        if (!flags[leadingStart + next] || std::find(path.begin(), path.end(), next) != path.end())
         {
             continue;
         }
         size_t pathCount = paths->ends.size();
-        visit(next, toNode, leadingMask, maxPathCount, paths);
-        if (paths->ends.size() == pathCount && leadingMask != maskStart)
+        visit(next, toNode, leadingStart, maxPathCount, paths);
+        if (paths->ends.size() == pathCount && leadingStart != ownStart)
         {
-            leadingMask = maskStart;
-            masks.resize(maskStart + nodeCount, 0);
+            leadingStart = ownStart;
+            flags.resize(ownStart + nodeCount, 0);
             for (int passed : path)
             {
-                masks[maskStart + passed] = 1;
+                flags[ownStart + passed] = 1;
             }
-            Collect(toNode, linksTo, masks.data() + maskStart, nullptr);
+            Collect(toNode, linksTo, flags.data() + ownStart, nullptr);
         }
     }
-    masks.resize(maskStart);
+    flags.resize(ownStart);
     path.pop_back();
 }
 } // namespace reallm

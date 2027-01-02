@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -34,8 +35,7 @@
 #define MAX_PARAMETER_VALUE           1e10 // either sign, for the values that scripts pass
 #define TEXT_SIZE                     2048
 #define GUID_SIZE                     64
-// Strings and containers are static and reserved at the start, so that what REAPER calls needs no heap. They grow when
-// this is not enough.
+// What REAPER calls must not use the heap, so the constructors reserve the memory. It grows when this is not enough.
 #define RESERVED_PROJECT_COUNT 64
 #define RESERVED_TRACK_COUNT   4096
 #define RESERVED_LINK_COUNT    (4 * RESERVED_TRACK_COUNT)
@@ -72,32 +72,24 @@ namespace reallm
 {
 
 static custom_action_register_t action = {0, ACTION_ID, ACTION_NAME, nullptr};
-static int commandId{0};
-static bool isOn{false};
-
-// A call into REAPER can call ReaLlm again, for example when a plugin shows a message box. Such a
-// call must not change the same fx, so what it asks for is done when the outer call ends.
-static bool isBusy{false};
-static bool isRestoreDue{false};
-static bool isClearSafeDue{false};
-static int reaperVersion{0};
 
 // What ReaLlm remembers about a project, which can be closed. So the handle is only compared.
 class KnownProject
 {
 public:
+    KnownProject()
+    {
+        nextRedo.reserve(RESERVED_NAME_SIZE);
+    }
+
     ReaProject* handle{nullptr};
-    bool isStarted{false};  // has had a cycle since the last toggle
-    bool isRestored{false}; // all its fx were restored when ReaLlm was turned off
-    int stateCount{0};      // when it was last checked after that, and the redo step at that time
-    std::string nextRedo;
+    bool isStarted{false};          // has had a cycle since the last toggle
+    bool isRestored{false};         // all its fx were restored when ReaLlm was turned off
+    int stateCount{0};              // the state change count when CheckProjectState() last ran
+    std::string nextRedo;           // the step that the user could redo at that time
     bool hasPdcRestoreCount{false}; // a track got its own PDC mode back
     int pdcRestoreCount{0};         // the state change count when that last happened
 };
-
-// The first knownProjectCount ones are in use. The others keep the memory of their texts.
-static std::vector<KnownProject> knownProjects;
-static int knownProjectCount{0};
 
 // A PDC mode that ReaLlm replaced on a track and has not given back. The handles are only compared
 // as well.
@@ -109,25 +101,17 @@ public:
     std::string mode; // a number, so it needs no memory of its own
 };
 
-static std::vector<ReplacedPdcMode> replacedPdcModes;
-
-static double pdcFactor{1.0};
-static bool includeMonitoringFx{false};
-static bool keepPdc{false};
-
-// The first ones are in use, as above.
-static std::vector<std::string> safeFxNames;
-static int safeFxNameCount{0};
-
 class FxParameterChange
 {
 public:
+    FxParameterChange()
+    {
+        fxName.reserve(RESERVED_NAME_SIZE);
+    }
+
     std::string fxName; // or any part of it
     ParameterChange change{};
 };
-
-static std::vector<FxParameterChange> parameterChanges;
-static int parameterChangeCount{0};
 
 // When the parameter changes of an fx were first seen
 struct ChangeTime
@@ -135,8 +119,6 @@ struct ChangeTime
     char guid[GUID_SIZE];
     double time;
 };
-
-static std::vector<ChangeTime> changeTimes;
 
 enum FxAction : unsigned char
 {
@@ -150,6 +132,12 @@ enum FxAction : unsigned char
 class Fx
 {
 public:
+    Fx()
+    {
+        name.reserve(RESERVED_NAME_SIZE);
+        activeChanges.reserve(RESERVED_NAME_SIZE);
+    }
+
     ReaProject* project{nullptr};
     MediaTrack* track{nullptr};
     int index{0};
@@ -205,6 +193,19 @@ public:
 class Project
 {
 public:
+    Project()
+    {
+        savedText.reserve(RESERVED_TEXT_SIZE);
+        savedFxs.reserve(RESERVED_FX_COUNT);
+        tracks.reserve(RESERVED_TRACK_COUNT);
+        trackIndices.reserve(RESERVED_TRACK_COUNT);
+        fxs.resize(RESERVED_FX_COUNT);
+        network.reserve(RESERVED_TRACK_COUNT, RESERVED_LINK_COUNT);
+        inputs.reserve(RESERVED_TRACK_COUNT);
+        outputs.reserve(RESERVED_TRACK_COUNT);
+        monitoredTracks.reserve(RESERVED_TRACK_COUNT);
+    }
+
     ReaProject* handle{nullptr};
     bool hasOldState{false}; // saved by ReaLlm 0.8 or older
     bool hasFormat{false};
@@ -212,27 +213,88 @@ public:
     std::vector<SavedFx> savedFxs;        // by GUID
     std::vector<Track> tracks;            // the master is the last one
     std::vector<TrackIndex> trackIndices; // by track
-    std::vector<Fx> fxs;                  // the first fxCount ones are in use, as above
+    std::vector<Fx> fxs;                  // the first fxCount ones are in use, and the others keep their memory
     int fxCount{0};
-    Network network; // of the tracks by index, as are the next ones
-    std::vector<int> inputs;
+    Network network;         // its nodes are the indices of the tracks
+    std::vector<int> inputs; // these three also hold indices of tracks
     std::vector<int> outputs;
     std::vector<int> monitoredTracks;
 };
 
-static Project updatedProject;
-// Scripts can ask for paths and safe fx while the other one is being updated, for example when a plugin shows a message
-// box.
-static Project queriedProject;
+// All that ReaLlm keeps between the calls from REAPER. Of the lists with a count, the first ones are in use, and the
+// others keep their memory.
+class State
+{
+public:
+    State()
+    {
+        knownProjects.resize(RESERVED_PROJECT_COUNT);
+        replacedPdcModes.reserve(RESERVED_TRACK_COUNT);
+        safeFxNames.resize(RESERVED_NAME_COUNT);
+        for (std::string& name : safeFxNames)
+        {
+            name.reserve(RESERVED_NAME_SIZE);
+        }
+        parameterChanges.resize(RESERVED_NAME_COUNT);
+        changeTimes.reserve(RESERVED_FX_COUNT);
+        projectsToRestore.reserve(RESERVED_PROJECT_COUNT);
+        describedChanges.reserve(RESERVED_TEXT_SIZE);
+        fxActions.reserve(RESERVED_TEXT_SIZE);
+        undoneActions.reserve(RESERVED_TEXT_SIZE);
+        textToSave.reserve(RESERVED_TEXT_SIZE);
+        foundPaths.nodes.reserve(RESERVED_LINK_COUNT);
+        foundPaths.ends.reserve(RESERVED_LINK_COUNT);
+        resultText.reserve(RESERVED_TEXT_SIZE);
+    }
 
-// Used again by every call, and never across calls into REAPER that can change a plugin.
-static std::string describedChanges;
-static std::string fxActions;
-static std::string undoneActions; // kept for UpdateRedoWait()
-static std::string textToSave;
-static std::string resultText;
-static NetworkPaths foundPaths;
-static std::vector<ReaProject*> projectsToRestore;
+    int commandId{0};
+    int reaperVersion{0};
+    int ticks{0}; // of the timer
+    bool isOn{false};
+
+    // A call into REAPER can call ReaLlm again, for example when a plugin shows a message box. Such a
+    // call must not change the same fx, so what it asks for is done when the outer call ends.
+    bool isBusy{false};
+    bool isRestoreDue{false};
+    bool isClearSafeDue{false};
+
+    // What scripts set
+    double pdcFactor{1.0};
+    bool includeMonitoringFx{false};
+    bool keepPdc{false};
+    std::vector<std::string> safeFxNames;
+    int safeFxNameCount{0};
+    std::vector<FxParameterChange> parameterChanges;
+    int parameterChangeCount{0};
+
+    std::vector<KnownProject> knownProjects;
+    int knownProjectCount{0};
+    std::vector<ReplacedPdcMode> replacedPdcModes;
+    std::vector<ChangeTime> changeTimes;
+
+    // For UpdateRedoWait()
+    ReaProject* waitingProject{nullptr}; // only compared, since it can be closed
+    int waitingStateCount{0};            // changes with every undo, but not without an undo step
+    int waitingCycles{0};
+    std::string undoneActions;
+
+    // Only for the outer call, while isBusy is set
+    Project updatedProject;
+    std::vector<ReaProject*> projectsToRestore;
+    std::string fxActions;
+    std::string textToSave;
+
+    // For scripts that ask for paths or safe fx, also during the outer call
+    Project queriedProject;
+    bool isQuerying{false};
+    NetworkPaths foundPaths;
+    std::string resultText;
+
+    std::string describedChanges; // only until the next call of DescribeParameterChanges()
+};
+
+// Register() makes it, before REAPER can call anything else.
+static std::unique_ptr<State> state;
 
 // Takes the next item into use. Those that were in use before still have their old content and its memory.
 template <typename Type>
@@ -248,19 +310,15 @@ static Type* AddItem(std::vector<Type>* items, int* count)
 // Returns the index among the known projects.
 static int FindOrAddKnownProject(ReaProject* handle)
 {
-    for (int i = 0; i < knownProjectCount; i++)
+    for (int i = 0; i < state->knownProjectCount; i++)
     {
-        if (knownProjects[i].handle == handle)
+        if (state->knownProjects[i].handle == handle)
         {
             return i;
         }
     }
-    KnownProject* project = AddItem(&knownProjects, &knownProjectCount);
-    project->handle = handle;
-    project->isStarted = false;
-    project->isRestored = false;
-    project->hasPdcRestoreCount = false;
-    return knownProjectCount - 1;
+    AddItem(&state->knownProjects, &state->knownProjectCount)->handle = handle;
+    return state->knownProjectCount - 1;
 }
 
 static bool StartsWith(const char* text, const char* prefix)
@@ -353,16 +411,16 @@ static void LoadSavedText(Project* project)
 // The text is only valid until the next call.
 static const std::string& DescribeParameterChanges(const std::string& fxName)
 {
-    describedChanges.clear();
+    state->describedChanges.clear();
     const char* name = SkipPrefix(fxName.c_str());
-    for (int i = 0; i < parameterChangeCount; i++)
+    for (int i = 0; i < state->parameterChangeCount; i++)
     {
-        if (strstr(name, parameterChanges[i].fxName.c_str()))
+        if (strstr(name, state->parameterChanges[i].fxName.c_str()))
         {
-            AppendParameterChange(parameterChanges[i].change, &describedChanges);
+            AppendParameterChange(state->parameterChanges[i].change, &state->describedChanges);
         }
     }
-    return describedChanges;
+    return state->describedChanges;
 }
 
 // Plugins may round the values.
@@ -385,16 +443,16 @@ static bool HasOriginalValues(const Fx& fx)
 static void LoadFxEntry(const SavedFx& saved, bool isStarted, Fx* fx)
 {
     bool hasPrefix = StartsWith(fx->name.c_str(), DISABLED_PREFIX);
-    std::string_view state = saved.state;
+    std::string_view savedState = saved.state;
     // A safe fx has no prefix, so an undo brought back the time before the user made it safe.
     bool wasRenamed = saved.fieldCount <= 3 || saved.renamed == "1";
-    if (state != SAVED_DISABLED && !fx->enabled && hasPrefix && !wasRenamed)
+    if (savedState != SAVED_DISABLED && !fx->enabled && hasPrefix && !wasRenamed)
     {
-        state = SAVED_DISABLED;
+        savedState = SAVED_DISABLED;
     }
 
     // A project that was saved while ReaLlm was on can be opened again while it is off.
-    bool isKept = state == SAVED_KEPT || (state == SAVED_SAFE && !isStarted);
+    bool isKept = savedState == SAVED_KEPT || (savedState == SAVED_SAFE && !isStarted);
     if (isKept && !fx->enabled)
     {
         return; // the user disabled it while ReaLlm was off
@@ -402,7 +460,7 @@ static void LoadFxEntry(const SavedFx& saved, bool isStarted, Fx* fx)
 
     // While it is disabled, the prefix shows whether the user can have removed it.
     bool renamed = saved.fieldCount > 3 && fx->enabled ? saved.renamed == "1" : hasPrefix;
-    if (state == SAVED_DISABLED && fx->enabled && renamed && !hasPrefix)
+    if (savedState == SAVED_DISABLED && fx->enabled && renamed && !hasPrefix)
     {
         return; // an undo enabled it, since the user's bypass button keeps the prefix
     }
@@ -429,7 +487,7 @@ static void LoadFxEntry(const SavedFx& saved, bool isStarted, Fx* fx)
 
     fx->controlled = true;
     fx->renamed = renamed;
-    fx->safe = state != SAVED_DISABLED || (fx->enabled && fx->activeChanges.empty());
+    fx->safe = savedState != SAVED_DISABLED || (fx->enabled && fx->activeChanges.empty());
 }
 
 static bool IsBefore(const SavedFx& first, const SavedFx& second)
@@ -480,7 +538,7 @@ static void LoadFxState(Project* project)
     LoadSavedText(project);
     ReadSavedFxs(project);
 
-    bool isStarted = knownProjects[FindOrAddKnownProject(project->handle)].isStarted;
+    bool isStarted = state->knownProjects[FindOrAddKnownProject(project->handle)].isStarted;
     for (int i = 0; i < project->fxCount; i++)
     {
         Fx* fx = &project->fxs[i];
@@ -507,7 +565,7 @@ static void LoadFxState(Project* project)
 
 static void SaveFxState(Project* project, bool monitoring)
 {
-    textToSave.clear();
+    state->textToSave.clear();
     for (int i = 0; i < project->fxCount; i++)
     {
         const Fx& fx = project->fxs[i];
@@ -515,26 +573,26 @@ static void SaveFxState(Project* project, bool monitoring)
         {
             continue;
         }
-        if (!textToSave.empty())
+        if (!state->textToSave.empty())
         {
-            textToSave += ';';
+            state->textToSave += ';';
         }
-        const char* state = fx.safe ? SAVED_SAFE : SAVED_DISABLED;
+        const char* savedState = fx.safe ? SAVED_SAFE : SAVED_DISABLED;
         if (!monitoring)
         {
-            state = SAVED_KEPT;
+            savedState = SAVED_KEPT;
         }
-        textToSave += fx.guid;
-        textToSave += ',';
-        textToSave += state;
-        textToSave += fx.activeChanges.empty() ? ",0" : ",1";
-        textToSave += fx.renamed ? ",1," : ",0,";
-        textToSave += fx.activeChanges;
+        state->textToSave += fx.guid;
+        state->textToSave += ',';
+        state->textToSave += savedState;
+        state->textToSave += fx.activeChanges.empty() ? ",0" : ",1";
+        state->textToSave += fx.renamed ? ",1," : ",0,";
+        state->textToSave += fx.activeChanges;
     }
-    if (textToSave != project->savedText)
+    if (state->textToSave != project->savedText)
     {
-        SetProjExtState(project->handle, STATE_SECTION, "reallm", textToSave.c_str());
-        SetProjExtState(project->handle, STATE_SECTION, "reallm_sz", std::to_string(textToSave.size()).c_str());
+        SetProjExtState(project->handle, STATE_SECTION, "reallm", state->textToSave.c_str());
+        SetProjExtState(project->handle, STATE_SECTION, "reallm_sz", std::to_string(state->textToSave.size()).c_str());
     }
     if (!project->hasOldState && !project->hasFormat)
     {
@@ -638,9 +696,9 @@ static void ReadFx(MediaTrack* track, int index, Project* project)
 
     fx->enabled = TrackFX_GetEnabled(track, index);
     fx->safeByName = false;
-    for (int i = 0; i < safeFxNameCount; i++)
+    for (int i = 0; i < state->safeFxNameCount; i++)
     {
-        if (strstr(SkipPrefix(name), safeFxNames[i].c_str()))
+        if (strstr(SkipPrefix(name), state->safeFxNames[i].c_str()))
         {
             fx->safeByName = true;
         }
@@ -759,18 +817,18 @@ static int RoundUpToBlock(int samples, int blockSize)
 
 static bool KeepsPdc()
 {
-    return keepPdc || reaperVersion < VERSION_IGNORE_PDC;
+    return state->keepPdc || state->reaperVersion < VERSION_IGNORE_PDC;
 }
 
 // A PDC mode is a number, so its string needs no heap.
 static std::string GetChainPdcMode(MediaTrack* track)
 {
-    if (reaperVersion < VERSION_CHAIN_PDC)
+    if (state->reaperVersion < VERSION_CHAIN_PDC)
     {
         return CHAIN_PDC_CLASSIC;
     }
     char mode[TEXT_SIZE] = "";
-    if (reaperVersion >= VERSION_READ_PDC_MODE)
+    if (state->reaperVersion >= VERSION_READ_PDC_MODE)
     {
         GetFxConfig(track, 0, "chain_pdc_mode", mode);
     }
@@ -804,17 +862,17 @@ static void FindSettlingFx(Project* project)
     {
         Fx& fx = project->fxs[i];
         int index = 0;
-        while (index < (int)changeTimes.size() && strcmp(fx.guid, changeTimes[index].guid) != 0)
+        while (index < (int)state->changeTimes.size() && strcmp(fx.guid, state->changeTimes[index].guid) != 0)
         {
             index++;
         }
-        bool isKnown = index < (int)changeTimes.size();
+        bool isKnown = index < (int)state->changeTimes.size();
         if (!fx.enabled || fx.activeChanges.empty())
         {
             if (isKnown)
             {
-                changeTimes[index] = changeTimes.back();
-                changeTimes.pop_back();
+                state->changeTimes[index] = state->changeTimes.back();
+                state->changeTimes.pop_back();
             }
             continue;
         }
@@ -822,16 +880,16 @@ static void FindSettlingFx(Project* project)
         {
             ChangeTime changeTime = {"", now};
             CopyText(fx.guid, changeTime.guid, sizeof(changeTime.guid));
-            changeTimes.push_back(changeTime);
+            state->changeTimes.push_back(changeTime);
         }
-        fx.isSettling = now - changeTimes[index].time < LATENCY_SETTLE_SECONDS;
+        fx.isSettling = now - state->changeTimes[index].time < LATENCY_SETTLE_SECONDS;
     }
 }
 
 // Returns the latency after this track.
 static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 {
-    double limit = blockSize * pdcFactor; // can be larger than any int
+    double limit = blockSize * state->pdcFactor; // can be larger than any int
     std::string mode = KeepsPdc() ? GetChainPdcMode(track->handle) : CHAIN_PDC_IGNORE;
     bool isChainBypassed = *(int*)GetSetMediaTrackInfo(track->handle, "I_FXEN", nullptr) == 0;
     int chainLatency = 0;
@@ -839,7 +897,7 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
     for (int i = track->firstFx; i < track->firstFx + track->fxCount; i++)
     {
         Fx& fx = project->fxs[i];
-        if (fx.index >= MONITORING_FX_OFFSET && !includeMonitoringFx)
+        if (fx.index >= MONITORING_FX_OFFSET && !state->includeMonitoringFx)
         {
             continue;
         }
@@ -911,22 +969,22 @@ static int MarkFxOverLimit(Track* track, int blockSize, Project* project)
 // Monitored tracks ignore PDC unless keepPdc is set. All others get their own mode back.
 static void UpdateChainPdcModes(Project* project)
 {
-    if (reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
+    if (state->reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
     {
         return;
     }
 
-    for (int i = (int)replacedPdcModes.size() - 1; i >= 0; i--)
+    for (int i = (int)state->replacedPdcModes.size() - 1; i >= 0; i--)
     {
-        if (replacedPdcModes[i].project == project->handle)
+        if (state->replacedPdcModes[i].project == project->handle)
         {
-            int trackIndex = FindTrack(*project, replacedPdcModes[i].track);
+            int trackIndex = FindTrack(*project, state->replacedPdcModes[i].track);
             if (trackIndex >= 0)
             {
-                project->tracks[trackIndex].lastPdcMode = replacedPdcModes[i].mode;
+                project->tracks[trackIndex].lastPdcMode = state->replacedPdcModes[i].mode;
             }
-            std::swap(replacedPdcModes[i], replacedPdcModes.back());
-            replacedPdcModes.pop_back();
+            std::swap(state->replacedPdcModes[i], state->replacedPdcModes.back());
+            state->replacedPdcModes.pop_back();
         }
     }
     for (const Track& track : project->tracks)
@@ -944,7 +1002,7 @@ static void UpdateChainPdcModes(Project* project)
 
         std::string mode = GetChainPdcMode(track.handle);
         bool isIgnored = mode == CHAIN_PDC_IGNORE;
-        if (reaperVersion < VERSION_READ_PDC_MODE)
+        if (state->reaperVersion < VERSION_READ_PDC_MODE)
         {
             isIgnored = !replacedMode.empty();
         }
@@ -974,10 +1032,10 @@ static void UpdateChainPdcModes(Project* project)
             }
             if (!replacedMode.empty())
             {
-                replacedPdcModes.emplace_back();
-                replacedPdcModes.back().project = project->handle;
-                replacedPdcModes.back().track = track.handle;
-                replacedPdcModes.back().mode = replacedMode;
+                state->replacedPdcModes.emplace_back();
+                state->replacedPdcModes.back().project = project->handle;
+                state->replacedPdcModes.back().track = track.handle;
+                state->replacedPdcModes.back().mode = replacedMode;
             }
         }
         else if (!replacedMode.empty())
@@ -987,7 +1045,7 @@ static void UpdateChainPdcModes(Project* project)
                 SetChainPdcMode(track.handle, replacedMode);
             }
             SetReplacedPdcMode(track.handle, "");
-            KnownProject& known = knownProjects[FindOrAddKnownProject(project->handle)];
+            KnownProject& known = state->knownProjects[FindOrAddKnownProject(project->handle)];
             known.hasPdcRestoreCount = true;
             known.pdcRestoreCount = GetProjectStateChangeCount(project->handle);
         }
@@ -1162,8 +1220,8 @@ static bool ApplyFxActions(Project* project, bool needsUndoStep)
             RemovePrefix(&fx);
         }
     }
-    DescribeFxActions(*project, &fxActions);
-    if (fxActions.empty() && !needsUndoStep)
+    DescribeFxActions(*project, &state->fxActions);
+    if (state->fxActions.empty() && !needsUndoStep)
     {
         return true;
     }
@@ -1207,39 +1265,35 @@ static bool ApplyFxActions(Project* project, bool needsUndoStep)
 // until something else has to be done.
 static bool UpdateRedoWait(const Project& project)
 {
-    static ReaProject* waitingProject = nullptr; // only compared, since it can be closed
-    static int stateCount = 0;                   // changes with every undo, but not without an undo step
-    static int cycles = 0;
-
     const char* nextRedo = Undo_CanRedo2(project.handle);
-    bool isStarted = knownProjects[FindOrAddKnownProject(project.handle)].isStarted;
+    bool isStarted = state->knownProjects[FindOrAddKnownProject(project.handle)].isStarted;
     if (!isStarted || !nextRedo || strcmp(nextRedo, UNDO_STEP) != 0)
     {
-        waitingProject = nullptr;
+        state->waitingProject = nullptr;
         return false;
     }
 
-    DescribeFxActions(project, &fxActions);
+    DescribeFxActions(project, &state->fxActions);
     int newStateCount = GetProjectStateChangeCount(project.handle);
-    if (waitingProject != project.handle || stateCount != newStateCount)
+    if (state->waitingProject != project.handle || state->waitingStateCount != newStateCount)
     {
-        waitingProject = project.handle;
-        stateCount = newStateCount;
-        cycles = 0;
+        state->waitingProject = project.handle;
+        state->waitingStateCount = newStateCount;
+        state->waitingCycles = 0;
     }
     for (int i = 0; i < project.fxCount; i++)
     {
         if (project.fxs[i].isSettling)
         {
-            cycles = 0;
+            state->waitingCycles = 0;
         }
     }
-    cycles++;
-    if (cycles <= UNDO_SETTLE_CYCLES)
+    state->waitingCycles++;
+    if (state->waitingCycles <= UNDO_SETTLE_CYCLES)
     {
-        undoneActions = fxActions;
+        state->undoneActions = state->fxActions;
     }
-    return fxActions == undoneActions;
+    return state->fxActions == state->undoneActions;
 }
 
 static void UpdateCurrentProject()
@@ -1254,7 +1308,7 @@ static void UpdateCurrentProject()
         return;
     }
 
-    Project* project = &updatedProject;
+    Project* project = &state->updatedProject;
     ReadProject(GetCurrentProject(), project);
     FindSettlingFx(project);
     project->network.sortBetween(project->inputs, project->outputs, &project->monitoredTracks);
@@ -1264,9 +1318,9 @@ static void UpdateCurrentProject()
         Track& track = project->tracks[trackIndex];
         track.monitored = true;
         int latency = MarkFxOverLimit(&track, blockSize, project);
-        for (int i = links.firstLinks[trackIndex]; i >= 0; i = links.links[i].next)
+        for (int i = links.firstLinks[trackIndex]; i >= 0; i = links.items[i].next)
         {
-            Track& nextTrack = project->tracks[links.links[i].node];
+            Track& nextTrack = project->tracks[links.items[i].node];
             nextTrack.inputLatency = std::max(nextTrack.inputLatency, latency);
             nextTrack.isSettling = nextTrack.isSettling || track.isSettling;
         }
@@ -1283,7 +1337,7 @@ static void UpdateCurrentProject()
         return;
     }
     SaveFxState(project, true);
-    KnownProject& known = knownProjects[FindOrAddKnownProject(project->handle)];
+    KnownProject& known = state->knownProjects[FindOrAddKnownProject(project->handle)];
     known.isStarted = true;
     known.isRestored = false;
 }
@@ -1303,19 +1357,19 @@ static bool CheckProjectState(ReaProject* handle, KnownProject* project)
 // Returns false when an fx was deleted or moved, or the project closed, meanwhile.
 static bool RestoreProject(ReaProject* handle)
 {
-    ReadProject(handle, &updatedProject);
-    UpdateChainPdcModes(&updatedProject);
-    ChooseFxActions(&updatedProject, false);
+    ReadProject(handle, &state->updatedProject);
+    UpdateChainPdcModes(&state->updatedProject);
+    ChooseFxActions(&state->updatedProject, false);
     // The last undo step must not have PDC modes that ReaLlm set. Keep steps that can be redone.
-    const KnownProject& known = knownProjects[FindOrAddKnownProject(handle)];
+    const KnownProject& known = state->knownProjects[FindOrAddKnownProject(handle)];
     bool needsUndoStep = !Undo_CanRedo2(handle)
                       && known.hasPdcRestoreCount
                       && known.pdcRestoreCount == GetProjectStateChangeCount(handle);
-    if (!ApplyFxActions(&updatedProject, needsUndoStep))
+    if (!ApplyFxActions(&state->updatedProject, needsUndoStep))
     {
         return false; // the saved state still tells which fx to restore
     }
-    SaveFxState(&updatedProject, false);
+    SaveFxState(&state->updatedProject, false);
     return true;
 }
 
@@ -1323,12 +1377,12 @@ static bool RestoreProject(ReaProject* handle)
 static void RestoreAllProjects()
 {
     // Listed first, since closing a tab moves the ones after it.
-    projectsToRestore.clear();
+    state->projectsToRestore.clear();
     for (int i = 0; ReaProject* handle = EnumProjects(i, nullptr, 0); i++)
     {
-        projectsToRestore.push_back(handle);
+        state->projectsToRestore.push_back(handle);
     }
-    for (ReaProject* handle : projectsToRestore)
+    for (ReaProject* handle : state->projectsToRestore)
     {
         for (int attempt = 0; attempt < MAX_RESTORE_ATTEMPTS && IsOpen(handle); attempt++)
         {
@@ -1339,12 +1393,12 @@ static void RestoreAllProjects()
         }
         if (IsOpen(handle))
         {
-            CheckProjectState(handle, &knownProjects[FindOrAddKnownProject(handle)]);
+            CheckProjectState(handle, &state->knownProjects[FindOrAddKnownProject(handle)]);
         }
     }
 }
 
-static bool IsEnabledByTrackState(const Fx& fx)
+static bool NeedsEnableInTrackState(const Fx& fx)
 {
     bool hasUndo = fx.index < MONITORING_FX_OFFSET;
     return hasUndo && fx.controlled && !fx.enabled && fx.activeChanges.empty();
@@ -1354,15 +1408,15 @@ static bool IsEnabledByTrackState(const Fx& fx)
 // The state of a track can be many megabytes long, so this changes it in place.
 static void EnableFxInTrackState(const Track& track, const Project& project)
 {
-    char* state = GetSetObjectState2(track.handle, nullptr, false);
-    if (!state)
+    char* trackState = GetSetObjectState2(track.handle, nullptr, false);
+    if (!trackState)
     {
         return;
     }
     int depth = 0;
     int fxIndex = 0;
     bool isInFxChain = false;
-    for (char* line = state; *line;)
+    for (char* line = trackState; *line;)
     {
         char* start = line + strspn(line, " ");
         if (*start == '<')
@@ -1380,7 +1434,7 @@ static void EnableFxInTrackState(const Track& track, const Project& project)
         else if (depth == 2 && isInFxChain && strncmp(start, "BYPASS ", 7) == 0)
         {
             if (fxIndex < track.fxCount
-                && IsEnabledByTrackState(project.fxs[track.firstFx + fxIndex])
+                && NeedsEnableInTrackState(project.fxs[track.firstFx + fxIndex])
                 && start[7]
                 && start[7] != '\n')
             {
@@ -1391,19 +1445,19 @@ static void EnableFxInTrackState(const Track& track, const Project& project)
         line = start + strcspn(start, "\n");
         line += *line ? 1 : 0;
     }
-    SetTrackStateChunk(track.handle, state, true);
-    FreeHeapPtr(state);
+    SetTrackStateChunk(track.handle, trackState, true);
+    FreeHeapPtr(trackState);
 }
 
 // REAPER applies only what differs between two points of the history, so the track data has to stay
 // as the history has it. Without it, a mode that ReaLlm set looks like the user's own.
 static void RestorePdcModesAfterUndo(const Project& project, bool isUndoOrRedo)
 {
-    if (reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
+    if (state->reaperVersion < VERSION_IGNORE_PDC || !GetSetMediaTrackInfo_String)
     {
         return;
     }
-    bool canReadMode = reaperVersion >= VERSION_READ_PDC_MODE;
+    bool canReadMode = state->reaperVersion >= VERSION_READ_PDC_MODE;
     for (const Track& track : project.tracks)
     {
         if (!IsInProject(project.handle, track.handle) || TrackFX_GetCount(track.handle) == 0)
@@ -1432,21 +1486,21 @@ static void RestoreAfterUndo()
 {
     ReaProject* handle = GetCurrentProject();
     int knownIndex = FindOrAddKnownProject(handle);
-    if (!knownProjects[knownIndex].isRestored
-        || knownProjects[knownIndex].stateCount == GetProjectStateChangeCount(handle))
+    if (!state->knownProjects[knownIndex].isRestored
+        || state->knownProjects[knownIndex].stateCount == GetProjectStateChangeCount(handle))
     {
         return;
     }
-    bool isUndoOrRedo = CheckProjectState(handle, &knownProjects[knownIndex]);
+    bool isUndoOrRedo = CheckProjectState(handle, &state->knownProjects[knownIndex]);
 
-    Project* project = &updatedProject;
+    Project* project = &state->updatedProject;
     ReadProject(handle, project);
     for (const Track& track : project->tracks)
     {
         bool mustEnable = false;
         for (int i = track.firstFx; i < track.firstFx + track.fxCount; i++)
         {
-            mustEnable = mustEnable || IsEnabledByTrackState(project->fxs[i]);
+            mustEnable = mustEnable || NeedsEnableInTrackState(project->fxs[i]);
         }
         if (mustEnable && IsInProject(handle, track.handle))
         {
@@ -1473,16 +1527,16 @@ static void OnLoadProjectState(bool isUndo, project_config_extension_t* /*extens
         return;
     }
     ReaProject* handle = GetCurrentProjectInLoadSave();
-    KnownProject& known = knownProjects[FindOrAddKnownProject(handle)];
+    KnownProject& known = state->knownProjects[FindOrAddKnownProject(handle)];
     known.isStarted = false;
     known.isRestored = false;
     known.hasPdcRestoreCount = false;
-    for (int i = (int)replacedPdcModes.size() - 1; i >= 0; i--)
+    for (int i = (int)state->replacedPdcModes.size() - 1; i >= 0; i--)
     {
-        if (replacedPdcModes[i].project == handle)
+        if (state->replacedPdcModes[i].project == handle)
         {
-            std::swap(replacedPdcModes[i], replacedPdcModes.back());
-            replacedPdcModes.pop_back();
+            std::swap(state->replacedPdcModes[i], state->replacedPdcModes.back());
+            state->replacedPdcModes.pop_back();
         }
     }
 }
@@ -1515,44 +1569,44 @@ static project_config_extension_t projectExtension = {
 
 static void ClearSafeFx()
 {
-    ReadProject(GetCurrentProject(), &updatedProject);
-    for (int i = 0; i < updatedProject.fxCount; i++)
+    ReadProject(GetCurrentProject(), &state->updatedProject);
+    for (int i = 0; i < state->updatedProject.fxCount; i++)
     {
-        if (updatedProject.fxs[i].safe)
+        if (state->updatedProject.fxs[i].safe)
         {
-            updatedProject.fxs[i].controlled = false;
+            state->updatedProject.fxs[i].controlled = false;
         }
     }
-    SaveFxState(&updatedProject, true);
+    SaveFxState(&state->updatedProject, true);
 }
 
 static bool BeginCall()
 {
-    if (isBusy)
+    if (state->isBusy)
     {
         return false;
     }
-    isBusy = true;
+    state->isBusy = true;
     return true;
 }
 
 // Also does what was asked for during the call.
 static void EndCall()
 {
-    while (isClearSafeDue || isRestoreDue)
+    while (state->isClearSafeDue || state->isRestoreDue)
     {
-        if (isClearSafeDue)
+        if (state->isClearSafeDue)
         {
-            isClearSafeDue = false;
+            state->isClearSafeDue = false;
             ClearSafeFx();
         }
         else
         {
-            isRestoreDue = false;
+            state->isRestoreDue = false;
             RestoreAllProjects();
         }
     }
-    isBusy = false;
+    state->isBusy = false;
 }
 
 static void RunCycle()
@@ -1567,13 +1621,12 @@ static void RunCycle()
 
 static void OnTimer() REALTIME_CHECKED
 {
-    static int ticks = 0;
-    ticks++;
-    if (ticks % TICKS_PER_CYCLE != 0)
+    state->ticks++;
+    if (state->ticks % TICKS_PER_CYCLE != 0)
     {
         return;
     }
-    if (isOn)
+    if (state->isOn)
     {
         RunCycle();
     }
@@ -1586,11 +1639,11 @@ static void OnTimer() REALTIME_CHECKED
 
 static int OnToggleActionState(int command) REALTIME_CHECKED
 {
-    if (command != commandId)
+    if (command != state->commandId)
     {
         return -1;
     }
-    return isOn ? 1 : 0;
+    return state->isOn ? 1 : 0;
 }
 
 static bool OnAction(
@@ -1602,7 +1655,7 @@ static bool OnAction(
     HWND /*hwnd*/
 ) REALTIME_CHECKED
 {
-    if (command != commandId)
+    if (command != state->commandId)
     {
         return false;
     }
@@ -1613,15 +1666,15 @@ static bool OnAction(
         return true;
     }
 
-    isOn = !isOn;
-    for (int i = 0; i < knownProjectCount; i++)
+    state->isOn = !state->isOn;
+    for (int i = 0; i < state->knownProjectCount; i++)
     {
-        knownProjects[i].isStarted = false;
-        knownProjects[i].isRestored = knownProjects[i].isRestored && !isOn;
+        state->knownProjects[i].isStarted = false;
+        state->knownProjects[i].isRestored = state->knownProjects[i].isRestored && !state->isOn;
     }
-    if (!isOn)
+    if (!state->isOn)
     {
-        isRestoreDue = true;
+        state->isRestoreDue = true;
         if (BeginCall())
         {
             EndCall();
@@ -1653,7 +1706,7 @@ static void SetPdcLimit(double limit) REALTIME_CHECKED
     double factor = std::abs(limit);
     if (factor >= 0.) // a script can also pass something that is not a number
     {
-        pdcFactor = std::min(factor, MAX_PDC_FACTOR);
+        state->pdcFactor = std::min(factor, MAX_PDC_FACTOR);
     }
 }
 
@@ -1665,7 +1718,7 @@ static const char* defstring_SetMonitoringFX =
 
 static void SetMonitoringFX(bool enable) REALTIME_CHECKED
 {
-    includeMonitoringFx = enable;
+    state->includeMonitoringFx = enable;
 }
 
 static const char* defstring_SetClearSafe =
@@ -1677,10 +1730,10 @@ static void SetClearSafe(bool clearManuallySafedFx) REALTIME_CHECKED
 {
     if (!clearManuallySafedFx)
     {
-        safeFxNameCount = 0;
+        state->safeFxNameCount = 0;
         return;
     }
-    isClearSafeDue = true;
+    state->isClearSafeDue = true;
     if (BeginCall())
     {
         EndCall();
@@ -1702,7 +1755,7 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
 {
     if (parameterIndex == CLEAR_ALL_PARAMETER_CHANGES)
     {
-        parameterChangeCount = 0;
+        state->parameterChangeCount = 0;
         return;
     }
     bool isInRange = std::abs(val1) <= MAX_PARAMETER_VALUE && std::abs(val2) <= MAX_PARAMETER_VALUE;
@@ -1712,10 +1765,10 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
     }
 
     const char* name = SkipPrefix(fxName);
-    for (int i = 0; i < parameterChangeCount; i++)
+    for (int i = 0; i < state->parameterChangeCount; i++)
     {
-        ParameterChange& change = parameterChanges[i].change;
-        if (parameterChanges[i].fxName != name || change.parameterIndex != parameterIndex)
+        ParameterChange& change = state->parameterChanges[i].change;
+        if (state->parameterChanges[i].fxName != name || change.parameterIndex != parameterIndex)
         {
             continue;
         }
@@ -1724,17 +1777,17 @@ static void SetParameterChange(const char* fxName, int parameterIndex, double va
         change.val2 = val2;
         if (val1 == val2)
         {
-            parameterChangeCount--;
-            for (int j = i; j < parameterChangeCount; j++)
+            state->parameterChangeCount--;
+            for (int j = i; j < state->parameterChangeCount; j++)
             {
-                std::swap(parameterChanges[j], parameterChanges[j + 1]);
+                std::swap(state->parameterChanges[j], state->parameterChanges[j + 1]);
             }
         }
         return;
     }
     if (val1 != val2)
     {
-        FxParameterChange* added = AddItem(&parameterChanges, &parameterChangeCount);
+        FxParameterChange* added = AddItem(&state->parameterChanges, &state->parameterChangeCount);
         added->fxName = name;
         added->change = {parameterIndex, val1, val2};
     }
@@ -1748,7 +1801,7 @@ static const char* defstring_SetKeepPdc =
 
 static void SetKeepPdc(bool enable) REALTIME_CHECKED
 {
-    keepPdc = enable;
+    state->keepPdc = enable;
 }
 
 static const char* defstring_GetPaths =
@@ -1765,13 +1818,27 @@ static const char* defstring_GetPaths =
     "tracks with an unmuted hardware output are used. If includeFx is true, the fx indices are "
     "included.";
 
+// Reading the value of a parameter can run another script, which must not use the same project. Returns false for that
+// script, which gets an empty text.
+static bool ReadQueriedProject()
+{
+    if (state->isQuerying)
+    {
+        return false;
+    }
+    state->isQuerying = true;
+    ReadProject(GetCurrentProject(), &state->queriedProject);
+    state->isQuerying = false;
+    return true;
+}
+
 static void AppendDisabledFx(const Track& track, const Project& project, std::string* text)
 {
     char separator = ':';
     for (int i = track.firstFx; i < track.firstFx + track.fxCount; i++)
     {
         const Fx& fx = project.fxs[i];
-        if (fx.index >= MONITORING_FX_OFFSET && !includeMonitoringFx)
+        if (fx.index >= MONITORING_FX_OFFSET && !state->includeMonitoringFx)
         {
             continue;
         }
@@ -1803,8 +1870,12 @@ static void GetPaths(
     int pathStringSize
 ) REALTIME_CHECKED
 {
-    Project* project = &queriedProject;
-    ReadProject(GetCurrentProject(), project);
+    CopyText("", pathStringOut, pathStringSize);
+    if (!ReadQueriedProject())
+    {
+        return;
+    }
+    Project* project = &state->queriedProject;
     if (startInOptional)
     {
         ReplaceTracks(startInOptional, *project, &project->inputs);
@@ -1816,34 +1887,34 @@ static void GetPaths(
 
     // Every path takes at least two characters, so more paths would not fit.
     int maxPathCount = (std::max(pathStringSize, 0) / 2) + 1;
-    foundPaths.nodes.clear();
-    foundPaths.ends.clear();
+    state->foundPaths.nodes.clear();
+    state->foundPaths.ends.clear();
     for (int input : project->inputs)
     {
         for (int output : project->outputs)
         {
-            project->network.findPaths(input, output, maxPathCount, &foundPaths);
+            project->network.findPaths(input, output, maxPathCount, &state->foundPaths);
         }
     }
 
-    resultText.clear();
+    state->resultText.clear();
     int position = 0;
-    for (int end : foundPaths.ends)
+    for (int end : state->foundPaths.ends)
     {
-        const char* separator = resultText.empty() ? "" : ";";
+        const char* separator = state->resultText.empty() ? "" : ";";
         for (; position < end; position++)
         {
-            const Track& track = project->tracks[foundPaths.nodes[position]];
-            resultText += separator;
-            resultText += std::to_string((int)GetMediaTrackInfo_Value(track.handle, "IP_TRACKNUMBER"));
+            const Track& track = project->tracks[state->foundPaths.nodes[position]];
+            state->resultText += separator;
+            state->resultText += std::to_string((int)GetMediaTrackInfo_Value(track.handle, "IP_TRACKNUMBER"));
             if (includeFx)
             {
-                AppendDisabledFx(track, *project, &resultText);
+                AppendDisabledFx(track, *project, &state->resultText);
             }
             separator = ",";
         }
     }
-    CopyText(resultText.c_str(), pathStringOut, pathStringSize);
+    CopyText(state->resultText.c_str(), pathStringOut, pathStringSize);
 }
 
 static const char* defstring_GetSafed =
@@ -1858,29 +1929,33 @@ static const char* defstring_GetSafed =
 
 static void GetSafed(char* safeStringOut, int safeStringSize) REALTIME_CHECKED
 {
-    ReadProject(GetCurrentProject(), &queriedProject);
-    resultText.clear();
-    for (int i = 0; i < queriedProject.fxCount; i++)
+    CopyText("", safeStringOut, safeStringSize);
+    if (!ReadQueriedProject())
     {
-        const Fx& fx = queriedProject.fxs[i];
+        return;
+    }
+    state->resultText.clear();
+    for (int i = 0; i < state->queriedProject.fxCount; i++)
+    {
+        const Fx& fx = state->queriedProject.fxs[i];
         if (!fx.safe && !fx.safeByName)
         {
             continue;
         }
-        if (!resultText.empty())
+        if (!state->resultText.empty())
         {
-            resultText += ';';
+            state->resultText += ';';
         }
-        resultText += std::to_string((int)GetMediaTrackInfo_Value(fx.track, "IP_TRACKNUMBER"));
-        resultText += ':';
-        resultText += std::to_string(fx.index + 1);
+        state->resultText += std::to_string((int)GetMediaTrackInfo_Value(fx.track, "IP_TRACKNUMBER"));
+        state->resultText += ':';
+        state->resultText += std::to_string(fx.index + 1);
     }
-    for (int i = 0; i < safeFxNameCount; i++)
+    for (int i = 0; i < state->safeFxNameCount; i++)
     {
-        resultText += '|';
-        resultText += safeFxNames[i];
+        state->resultText += '|';
+        state->resultText += state->safeFxNames[i];
     }
-    CopyText(resultText.c_str(), safeStringOut, safeStringSize);
+    CopyText(state->resultText.c_str(), safeStringOut, safeStringSize);
 }
 
 static const char* defstring_SetSafed =
@@ -1899,18 +1974,18 @@ static void SetSafed(const char* fxName, bool isSet) REALTIME_CHECKED
     }
     const char* name = SkipPrefix(fxName);
     int index = 0;
-    while (index < safeFxNameCount && safeFxNames[index] != name)
+    while (index < state->safeFxNameCount && state->safeFxNames[index] != name)
     {
         index++;
     }
-    bool wasSet = index < safeFxNameCount;
+    bool wasSet = index < state->safeFxNameCount;
     if (isSet && !wasSet)
     {
-        *AddItem(&safeFxNames, &safeFxNameCount) = name;
+        *AddItem(&state->safeFxNames, &state->safeFxNameCount) = name;
     }
     else if (!isSet && wasSet)
     {
-        std::swap(safeFxNames[index], safeFxNames[--safeFxNameCount]);
+        std::swap(state->safeFxNames[index], state->safeFxNames[--state->safeFxNameCount]);
     }
 }
 
@@ -1951,62 +2026,12 @@ GetVersion(int* majorOut, int* minorOut, int* patchOut, int* buildOut, char* com
         plugin_register("APIvararg_Llm_" #name, (void*)REASCRIPT_CALL(name)); \
     } while (0)
 
-static void ReserveProject(Project* project)
-{
-    project->savedText.reserve(RESERVED_TEXT_SIZE);
-    project->savedFxs.reserve(RESERVED_FX_COUNT);
-    project->tracks.reserve(RESERVED_TRACK_COUNT);
-    project->trackIndices.reserve(RESERVED_TRACK_COUNT);
-    project->fxs.resize(RESERVED_FX_COUNT);
-    for (Fx& fx : project->fxs)
-    {
-        fx.name.reserve(RESERVED_NAME_SIZE);
-        fx.activeChanges.reserve(RESERVED_NAME_SIZE);
-    }
-    project->network.reserve(RESERVED_TRACK_COUNT, RESERVED_LINK_COUNT);
-    project->inputs.reserve(RESERVED_TRACK_COUNT);
-    project->outputs.reserve(RESERVED_TRACK_COUNT);
-    project->monitoredTracks.reserve(RESERVED_TRACK_COUNT);
-}
-
-// What REAPER calls must not use the heap.
-static void ReserveMemory()
-{
-    ReserveProject(&updatedProject);
-    ReserveProject(&queriedProject);
-    knownProjects.resize(RESERVED_PROJECT_COUNT);
-    for (KnownProject& project : knownProjects)
-    {
-        project.nextRedo.reserve(RESERVED_NAME_SIZE);
-    }
-    safeFxNames.resize(RESERVED_NAME_COUNT);
-    for (std::string& name : safeFxNames)
-    {
-        name.reserve(RESERVED_NAME_SIZE);
-    }
-    parameterChanges.resize(RESERVED_NAME_COUNT);
-    for (FxParameterChange& change : parameterChanges)
-    {
-        change.fxName.reserve(RESERVED_NAME_SIZE);
-    }
-    replacedPdcModes.reserve(RESERVED_TRACK_COUNT);
-    changeTimes.reserve(RESERVED_FX_COUNT);
-    describedChanges.reserve(RESERVED_TEXT_SIZE);
-    fxActions.reserve(RESERVED_TEXT_SIZE);
-    undoneActions.reserve(RESERVED_TEXT_SIZE);
-    textToSave.reserve(RESERVED_TEXT_SIZE);
-    resultText.reserve(RESERVED_TEXT_SIZE);
-    foundPaths.nodes.reserve(RESERVED_LINK_COUNT);
-    foundPaths.ends.reserve(RESERVED_LINK_COUNT);
-    projectsToRestore.reserve(RESERVED_PROJECT_COUNT);
-}
-
 void Register()
 {
-    ReserveMemory();
-    reaperVersion = ParseReaperVersion(GetAppVersion());
+    state = std::make_unique<State>();
+    state->reaperVersion = ParseReaperVersion(GetAppVersion());
 
-    commandId = plugin_register("custom_action", &action);
+    state->commandId = plugin_register("custom_action", &action);
     plugin_register("toggleaction", (void*)OnToggleActionState);
     plugin_register("hookcommand2", (void*)OnAction);
     plugin_register("projectconfig", &projectExtension);

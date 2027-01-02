@@ -15,9 +15,9 @@ struct NetworkLink
 class NetworkLinks
 {
 public:
-    std::vector<int> firstLinks; // by node, or -1
+    std::vector<int> firstLinks; // by node: the index in items, or -1
     std::vector<int> lastLinks;
-    std::vector<NetworkLink> links;
+    std::vector<NetworkLink> items;
 };
 
 // One path after another.
@@ -45,13 +45,13 @@ public:
     void findPaths(int fromNode, int toNode, int maxPathCount, NetworkPaths* paths);
 
     NetworkLinks linksFrom;
-    NetworkLinks linksTo;
 
 private:
-    void visit(int node, int toNode, size_t leadingMask, int maxPathCount, NetworkPaths* paths);
+    void visit(int node, int toNode, size_t leadingStart, int maxPathCount, NetworkPaths* paths);
 
+    NetworkLinks linksTo;
     int nodeCount{0};
     std::vector<int> path;
-    std::vector<char> masks; // one after another, each with a flag for every node
+    std::vector<char> flags; // a flag for every node, for several purposes one after another
 };
 } // namespace reallm
