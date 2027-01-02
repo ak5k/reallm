@@ -18,42 +18,16 @@ API documentation available in REAPER Help > ReaScript documentation...
 
 ### Build and test
 
-Needs CMake 4.2 or later. The build system is in [reaper-common](https://github.com/ak5k/reaper-common), a submodule. The presets are `windows` (Visual Studio), `macos` (Xcode) and `linux`:
-
-```sh
-git clone --recurse-submodules https://github.com/ak5k/reallm
-cd reallm
-cmake --preset windows
-cmake --build --preset windows
-ctest --preset windows -j
-```
-
-For a release build on Windows or macOS, use the build preset `windows-release` or `macos-release`. The build installs the plug-in to your REAPER; add `-DCMAKE_INSTALL_PREFIX=<folder>` to the `cmake --preset` command to install it elsewhere. Quit REAPER before you build again on Windows.
-
-Configuring downloads the latest WDL and reaper-sdk; add `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to work offline afterwards.
-
-### Tests
-
-The integration tests in `src/reallm_test.lua` run in a throwaway copy of the installed REAPER, a new one for each test, so CI does not run them:
-
-```sh
-cmake --build --preset windows --target reaper_tests
-```
-
-To run only some of them, use Bash, on Windows that of Git:
-
-```sh
-./run-reaper-tests.sh build/windows/Debug/reaper_reallm-x64.dll --filter '<Lua pattern>'
-```
+See [Build and test](https://github.com/ak5k/reaper-common/blob/main/docs/build.md).
 
 ### Installation
 
 REAPER 7.06 or newer is recommended. ReaLlm loads in 5.75 and newer, but versions before 7.06 cannot report a track's PDC mode, and versions before 6.72 cannot ignore PDC. Versions before 6.79 cannot rename plugins, so there ReaLlm does not recognise copies of a plugin that it bypassed, and an undo while ReaLlm is off can bypass plugins again.
 
-Install from [ReaPack](https://reapack.com) or download [latest release](https://github.com/ak5k/reallm/releases/latest) for your computer architecture (e.g. `x64.dll` for 64-bit Windows PC or `arm64.dylib` for M1 Mac) and place it in your REAPER `UserPlugins` directory.
+Install from [ReaPack](https://reapack.com) or [download the latest release](https://github.com/ak5k/reallm/releases/latest).
 
 ![image](https://i.imgur.com/iKHyQXb.gif)
 
 ## System requirements
 
-See the [system requirements](https://github.com/ak5k/reaper-common/blob/main/docs/system-requirements.md) of the released files.
+See the [system requirements](https://github.com/ak5k/reaper-common/blob/main/docs/system-requirements.md) of the released files, and how to [install](https://github.com/ak5k/reaper-common/blob/main/docs/system-requirements.md#install) them.
